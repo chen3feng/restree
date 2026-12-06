@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use restree_core::{ProcessId, ProcessSample, ProcessSnapshot, ProcessStatus};
-use sysinfo::{ProcessStatus as SysProcessStatus, System, Users};
+use sysinfo::{Pid, ProcessStatus as SysProcessStatus, System, Users};
 
 /// Called after a new snapshot is published. Must be cheap and thread-safe.
 pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
@@ -201,6 +201,219 @@ fn map_status(status: SysProcessStatus) -> ProcessStatus {
     }
 }
 
+/// How a kill request should be delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillMode {
+    /// Ask the process to exit: SIGTERM on Unix, WM_CLOSE or Ctrl-C on Windows.
+    Graceful,
+    /// Terminate immediately: SIGKILL on Unix, TerminateProcess on Windows.
+    Force,
+}
+
+#[derive(Clone, Debug)]
+pub struct KillFailure {
+    pub id: ProcessId,
+    pub error: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct KillReport {
+    pub mode: KillMode,
+    pub requested: usize,
+    pub succeeded: usize,
+    pub failures: Vec<KillFailure>,
+}
+
+impl KillReport {
+    pub fn all_succeeded(&self) -> bool {
+        self.failures.is_empty()
+    }
+}
+
+/// Kill the given processes after verifying that each PID still belongs to the
+/// sampled process (PID plus start time), so a reused PID is never killed.
+pub fn kill_processes(targets: &[ProcessId], mode: KillMode) -> KillReport {
+    let mut report = KillReport {
+        mode,
+        requested: targets.len(),
+        succeeded: 0,
+        failures: Vec::new(),
+    };
+
+    let system = match System::new_all() {
+        Ok(system) => system,
+        Err(error) => {
+            let message = format!("failed to initialize process sampling: {error}");
+            report.failures = targets
+                .iter()
+                .map(|id| KillFailure {
+                    id: *id,
+                    error: message.clone(),
+                })
+                .collect();
+            return report;
+        }
+    };
+
+    for id in targets {
+        match kill_one(&system, *id, mode) {
+            Ok(()) => report.succeeded += 1,
+            Err(error) => report.failures.push(KillFailure { id: *id, error }),
+        }
+    }
+    report
+}
+
+fn kill_one(system: &System, id: ProcessId, mode: KillMode) -> Result<(), String> {
+    let process = system
+        .process(Pid::from_u32(id.pid))
+        .ok_or_else(|| "process has already exited".to_string())?;
+    if process.start_time() != id.start_time {
+        return Err("PID was reused by another process; refusing to kill".to_string());
+    }
+
+    match mode {
+        KillMode::Force => force_kill(process, id.pid),
+        KillMode::Graceful => graceful_kill(process, id.pid),
+    }
+}
+
+#[cfg(windows)]
+fn force_kill(_process: &sysinfo::Process, pid: u32) -> Result<(), String> {
+    windows_kill::terminate_force(pid)
+}
+
+#[cfg(not(windows))]
+fn force_kill(process: &sysinfo::Process, _pid: u32) -> Result<(), String> {
+    if process.kill() {
+        Ok(())
+    } else {
+        Err("kill failed (insufficient permissions?)".to_string())
+    }
+}
+
+#[cfg(unix)]
+fn graceful_kill(process: &sysinfo::Process, _pid: u32) -> Result<(), String> {
+    match process.kill_with(sysinfo::Signal::Term) {
+        Some(true) => Ok(()),
+        Some(false) => Err("failed to send SIGTERM (insufficient permissions?)".to_string()),
+        None => Err("SIGTERM is not supported on this platform".to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn graceful_kill(_process: &sysinfo::Process, pid: u32) -> Result<(), String> {
+    windows_kill::terminate(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn graceful_kill(_process: &sysinfo::Process, _pid: u32) -> Result<(), String> {
+    Err("graceful termination is not supported on this platform".to_string())
+}
+
+#[cfg(windows)]
+mod windows_kill {
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler, CTRL_C_EVENT,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
+        IsWindowVisible, PostMessageW, GWL_EXSTYLE, GW_OWNER, WM_CLOSE, WS_EX_TOOLWINDOW,
+    };
+
+    struct WindowSearch {
+        pid: u32,
+        found: HWND,
+    }
+
+    unsafe extern "system" fn find_main_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = &mut *(lparam as *mut WindowSearch);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != search.pid
+            || IsWindowVisible(hwnd) == 0
+            || !GetWindow(hwnd, GW_OWNER).is_null()
+            || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW) != 0
+            || GetWindowTextLengthW(hwnd) == 0
+        {
+            return 1;
+        }
+        search.found = hwnd;
+        0
+    }
+
+    fn main_window(pid: u32) -> Option<HWND> {
+        let mut search = WindowSearch {
+            pid,
+            found: std::ptr::null_mut(),
+        };
+        unsafe {
+            EnumWindows(
+                Some(find_main_window),
+                &mut search as *mut WindowSearch as LPARAM,
+            );
+        }
+        if search.found.is_null() {
+            None
+        } else {
+            Some(search.found)
+        }
+    }
+
+    /// Ask a GUI app to close via WM_CLOSE, or send Ctrl-C to a console app.
+    ///
+    /// Ctrl-C is delivered to every process attached to the target's console,
+    /// because Windows cannot target CTRL_C_EVENT at a single process group.
+    pub fn terminate(pid: u32) -> Result<(), String> {
+        if let Some(hwnd) = main_window(pid) {
+            if unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } != 0 {
+                return Ok(());
+            }
+        }
+
+        // No usable window: attach to the target's console and send Ctrl-C.
+        unsafe {
+            if AttachConsole(pid) == 0 {
+                // We may already be attached to a console; detach and retry.
+                FreeConsole();
+                if AttachConsole(pid) == 0 {
+                    return Err("no main window or console found; use Force kill".to_string());
+                }
+            }
+            // Ignore the Ctrl-C we are about to broadcast, then restore the handler.
+            SetConsoleCtrlHandler(None, 1);
+            let sent = GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != 0;
+            SetConsoleCtrlHandler(None, 0);
+            FreeConsole();
+            if sent {
+                Ok(())
+            } else {
+                Err("failed to send Ctrl-C to the process console".to_string())
+            }
+        }
+    }
+
+    /// Terminate immediately via `TerminateProcess`, without a console or window.
+    pub fn terminate_force(pid: u32) -> Result<(), String> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if handle.is_null() {
+                return Err("OpenProcess failed (insufficient permissions?)".to_string());
+            }
+            let terminated = TerminateProcess(handle, 1) != 0;
+            CloseHandle(handle);
+            if terminated {
+                Ok(())
+            } else {
+                Err("TerminateProcess failed".to_string())
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +438,63 @@ mod tests {
         assert_eq!(collector.interval_ms.load(Ordering::Relaxed), 250);
         collector.set_interval_ms(100_000);
         assert_eq!(collector.interval_ms.load(Ordering::Relaxed), 5000);
+    }
+
+    #[test]
+    fn kill_refuses_a_reused_pid() {
+        let system = System::new_all().expect("sysinfo should initialize");
+        let pid = std::process::id();
+        let Some(process) = system.process(Pid::from_u32(pid)) else {
+            return;
+        };
+        let wrong_identity = ProcessId::new(pid, process.start_time().wrapping_add(1));
+
+        let report = kill_processes(&[wrong_identity], KillMode::Force);
+
+        assert_eq!(report.succeeded, 0);
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].error.contains("reused"));
+    }
+
+    #[cfg(unix)]
+    fn spawn_sleep() -> (std::process::Child, ProcessId) {
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        let mut system = System::new_all().expect("sysinfo should initialize");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let start_time = loop {
+            if let Some(process) = system.process(Pid::from_u32(pid)) {
+                break process.start_time();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "spawned process not visible to sysinfo"
+            );
+            thread::sleep(Duration::from_millis(20));
+            system.refresh_all();
+        };
+        (child, ProcessId::new(pid, start_time))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graceful_kill_terminates_spawned_process() {
+        let (mut child, id) = spawn_sleep();
+        let report = kill_processes(&[id], KillMode::Graceful);
+        assert_eq!(report.succeeded, 1, "failures: {:?}", report.failures);
+        assert!(!child.wait().expect("wait for child").success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn force_kill_terminates_spawned_process() {
+        let (mut child, id) = spawn_sleep();
+        let report = kill_processes(&[id], KillMode::Force);
+        assert_eq!(report.succeeded, 1, "failures: {:?}", report.failures);
+        assert!(!child.wait().expect("wait for child").success());
     }
 }
