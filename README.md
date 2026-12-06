@@ -56,7 +56,7 @@ portable: copy it and run it; there are no runtime data files next to it.
 ## Usage
 
 | Control | Behavior |
-|---|---|
+| --- | --- |
 | Applications / Process Tree | Switch organization model. Each view keeps its own drill-down path. |
 | Memory / CPU selector | Choose the metric that determines rectangle area. |
 | Search | Filter by process name or PID; ancestors of matches stay visible. |
@@ -86,6 +86,12 @@ total physical RAM separately.
 
 The selected mode is always visible in the toolbar and the Info window.
 
+## Overhead
+
+Measured on Windows 10 with the release build, a 1 s refresh interval, 286 processes and
+8 logical CPUs: about 200 MB working set and 0.6–0.8% of total CPU (5–6% of one logical
+core). Values vary with process count, refresh interval and GPU backend.
+
 ## Permissions and limitations
 
 ResTree runs non-elevated and never attempts privilege escalation. Some fields are
@@ -111,7 +117,7 @@ non-ASCII process names render when the OS provides a suitable font.
 Cargo workspace with three crates:
 
 | Crate | Responsibility | Dependencies |
-|---|---|---|
+| --- | --- | --- |
 | `restree-core` | Data model, metrics, application grouping, process tree, treemap layout and hit testing | std only |
 | `restree-collector` | Background sampling thread producing immutable snapshots | `restree-core`, `sysinfo` |
 | `restree-app` | eframe/egui user interface | `restree-core`, `restree-collector`, `eframe`, `egui`, `serde` |
