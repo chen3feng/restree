@@ -521,6 +521,17 @@ impl ResTreeApp {
                     );
                 }
 
+                // Container badges are drawn after leaf labels so they stay legible.
+                // Nested containers can share a top-left corner; only the deepest badge
+                // is drawn there, otherwise ancestor badges peek out from behind it.
+                let badges = container_badges(
+                    &painter,
+                    &cache.layout,
+                    &cache.containers,
+                    canvas,
+                    self.metric,
+                );
+
                 // Labels: leaves first, then container badges on top.
                 for item in &cache.layout.items {
                     if cache.containers.contains(&item.key) {
@@ -528,14 +539,28 @@ impl ResTreeApp {
                     }
                     let rect = to_screen(canvas, item.rect);
                     let fill = color_for(&item.color_key, self.dark, item.is_self);
-                    draw_leaf_label(&painter, rect, &item.label, item.value, self.metric, fill);
+                    let label_origin = rect.min + egui::vec2(3.0, 2.0);
+                    // A leaf at its container's top-left corner would be covered by the
+                    // container badge; move it just below the badge instead.
+                    let y_offset = badges
+                        .iter()
+                        .filter(|badge| badge.rect.contains(label_origin))
+                        .map(|badge| badge.rect.bottom())
+                        .reduce(|a, b| a.max(b))
+                        .map(|bottom| (bottom + 2.0 - label_origin.y).max(0.0))
+                        .unwrap_or(0.0);
+                    draw_leaf_label(
+                        &painter,
+                        rect,
+                        &item.label,
+                        item.value,
+                        self.metric,
+                        fill,
+                        y_offset,
+                    );
                 }
-                for item in &cache.layout.items {
-                    if !cache.containers.contains(&item.key) {
-                        continue;
-                    }
-                    let rect = to_screen(canvas, item.rect);
-                    draw_container_badge(&painter, rect, &item.label, item.value, self.metric);
+                for badge in &badges {
+                    badge.paint(&painter);
                 }
 
                 if let Some(item) = hover_item {
@@ -913,6 +938,8 @@ fn border_color(dark: bool) -> egui::Color32 {
     }
 }
 
+const BADGE_PADDING: egui::Vec2 = egui::Vec2::new(4.0, 2.0);
+
 fn draw_leaf_label(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -920,6 +947,7 @@ fn draw_leaf_label(
     value: f64,
     metric: ResourceMetric,
     fill: egui::Color32,
+    y_offset: f32,
 ) {
     if rect.width() < 40.0 || rect.height() < 16.0 {
         return;
@@ -939,25 +967,90 @@ fn draw_leaf_label(
     };
     let clipped = painter.with_clip_rect(rect.shrink(3.0));
     let galley = clipped.layout(text, font, text_color, (rect.width() - 6.0).max(1.0));
-    clipped.galley(rect.min + egui::vec2(3.0, 2.0), galley, text_color);
+    clipped.galley(
+        rect.min + egui::vec2(3.0, 2.0 + y_offset),
+        galley,
+        text_color,
+    );
 }
 
-fn draw_container_badge(
+struct ContainerBadge {
+    rect: egui::Rect,
+    galley: Arc<egui::Galley>,
+    depth: usize,
+    origin: (i32, i32),
+}
+
+impl ContainerBadge {
+    fn paint(&self, painter: &egui::Painter) {
+        painter.rect_filled(
+            self.rect,
+            egui::CornerRadius::ZERO,
+            egui::Color32::from_black_alpha(165),
+        );
+        painter.galley(
+            self.rect.min + BADGE_PADDING,
+            self.galley.clone(),
+            egui::Color32::WHITE,
+        );
+    }
+}
+
+/// Badges for containers that are large enough to show one.
+///
+/// When nested containers share a top-left corner, only the deepest (most
+/// specific) badge is kept so ancestor badges cannot peek out from behind it.
+fn container_badges(
+    painter: &egui::Painter,
+    layout: &TreemapLayout,
+    containers: &HashSet<String>,
+    canvas: egui::Rect,
+    metric: ResourceMetric,
+) -> Vec<ContainerBadge> {
+    let mut badges: Vec<ContainerBadge> = Vec::new();
+    for item in &layout.items {
+        if !containers.contains(&item.key) {
+            continue;
+        }
+        let rect = to_screen(canvas, item.rect);
+        let Some((badge_rect, galley)) =
+            container_badge(painter, rect, &item.label, item.value, metric)
+        else {
+            continue;
+        };
+        let origin = (
+            badge_rect.min.x.round() as i32,
+            badge_rect.min.y.round() as i32,
+        );
+        let badge = ContainerBadge {
+            rect: badge_rect,
+            galley,
+            depth: item.depth,
+            origin,
+        };
+        match badges.iter_mut().find(|existing| existing.origin == origin) {
+            Some(existing) if badge.depth > existing.depth => *existing = badge,
+            Some(_) => {}
+            None => badges.push(badge),
+        }
+    }
+    badges
+}
+
+fn container_badge(
     painter: &egui::Painter,
     rect: egui::Rect,
     label: &str,
     value: f64,
     metric: ResourceMetric,
-) {
+) -> Option<(egui::Rect, Arc<egui::Galley>)> {
     if rect.width() < 70.0 || rect.height() < 22.0 {
-        return;
+        return None;
     }
     let text = format!("{}  {}", label, metric.format_value(value));
     let font = egui::FontId::proportional(11.0);
-    let color = egui::Color32::WHITE;
-    let galley = painter.layout_no_wrap(text, font, color);
-    let padding = egui::vec2(4.0, 2.0);
-    let badge_size = galley.size() + padding * 2.0;
+    let galley = painter.layout_no_wrap(text, font, egui::Color32::WHITE);
+    let badge_size = galley.size() + BADGE_PADDING * 2.0;
     let badge = egui::Rect::from_min_size(
         rect.min + egui::vec2(1.0, 1.0),
         badge_size.min(egui::vec2(
@@ -965,12 +1058,7 @@ fn draw_container_badge(
             (rect.height() - 2.0).max(1.0),
         )),
     );
-    painter.rect_filled(
-        badge,
-        egui::CornerRadius::ZERO,
-        egui::Color32::from_black_alpha(165),
-    );
-    painter.galley(badge.min + padding, galley, color);
+    Some((badge, galley))
 }
 
 fn luminance(color: egui::Color32) -> f32 {
