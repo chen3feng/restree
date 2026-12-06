@@ -1,0 +1,1089 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use eframe::egui;
+use restree_collector::Collector;
+use restree_core::format::{format_bytes, format_percent};
+use restree_core::node::{base_key, NodeKind, ProcessInfo, ResourceNode};
+use restree_core::treemap::{self, LayoutMode, Rect, TreemapLayout};
+use restree_core::{build_application_model, build_process_tree, ProcessSnapshot, ResourceMetric};
+use serde::{Deserialize, Serialize};
+
+const SETTINGS_KEY: &str = "restree_settings";
+const MAX_DETAIL_CHILDREN: usize = 200;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ViewMode {
+    Applications,
+    ProcessTree,
+}
+
+impl ViewMode {
+    fn index(self) -> usize {
+        match self {
+            Self::Applications => 0,
+            Self::ProcessTree => 1,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Applications => "Applications",
+            Self::ProcessTree => "Process Tree",
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        match self {
+            Self::Applications => 0,
+            Self::ProcessTree => 1,
+        }
+    }
+
+    fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Applications),
+            1 => Some(Self::ProcessTree),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Persisted {
+    view: u8,
+    metric: u8,
+    dark: bool,
+    interval_ms: u64,
+    root_paths: [Vec<String>; 2],
+}
+
+#[derive(Clone, PartialEq)]
+struct CacheKey {
+    generation: u64,
+    view: ViewMode,
+    metric: ResourceMetric,
+    root_path: Vec<String>,
+    search: String,
+    width: i32,
+    height: i32,
+}
+
+struct Cache {
+    key: CacheKey,
+    model: ResourceNode,
+    layout: TreemapLayout,
+    matches: HashSet<String>,
+    containers: HashSet<String>,
+}
+
+pub struct ResTreeApp {
+    collector: Collector,
+    snapshot: Option<Arc<ProcessSnapshot>>,
+    generation: u64,
+    view: ViewMode,
+    metric: ResourceMetric,
+    root_paths: [Vec<String>; 2],
+    selection: Option<String>,
+    search: String,
+    dark: bool,
+    interval_ms: u64,
+    paused: bool,
+    show_info: bool,
+    cache: Option<Cache>,
+    sized_to_monitor: bool,
+    last_monitor_size: Option<egui::Vec2>,
+}
+
+impl ResTreeApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let wake_ctx = cc.egui_ctx.clone();
+        let collector = Collector::spawn(Arc::new(move || wake_ctx.request_repaint()));
+
+        let persisted: Option<Persisted> = cc
+            .storage
+            .and_then(|storage| eframe::get_value(storage, SETTINGS_KEY));
+
+        let view = persisted
+            .as_ref()
+            .and_then(|p| ViewMode::from_u8(p.view))
+            .unwrap_or(ViewMode::Applications);
+        let metric = persisted
+            .as_ref()
+            .and_then(|p| ResourceMetric::from_u8(p.metric))
+            .unwrap_or(ResourceMetric::MemoryResident);
+        let dark = persisted.as_ref().map(|p| p.dark).unwrap_or(true);
+        let interval_ms = persisted
+            .as_ref()
+            .map(|p| p.interval_ms.clamp(250, 5000))
+            .unwrap_or(1000);
+        let root_paths = persisted
+            .as_ref()
+            .map(|p| p.root_paths.clone())
+            .unwrap_or_else(|| [vec!["root".to_string()], vec!["root".to_string()]]);
+
+        let app = Self {
+            collector,
+            snapshot: None,
+            generation: 0,
+            view,
+            metric,
+            root_paths,
+            selection: None,
+            search: String::new(),
+            dark,
+            interval_ms,
+            paused: false,
+            show_info: false,
+            cache: None,
+            sized_to_monitor: false,
+            last_monitor_size: None,
+        };
+        app.collector.set_interval_ms(app.interval_ms);
+        app
+    }
+
+    fn poll(&mut self) {
+        let generation = self.collector.generation();
+        if generation != self.generation {
+            self.snapshot = self.collector.latest();
+            self.generation = generation;
+        }
+    }
+
+    /// On high-DPI displays the requested default window size can exceed the
+    /// logical monitor size, which pushes the right and bottom panels off-screen.
+    /// Shrink once, on the first frame where the monitor size is known.
+    fn ensure_window_fits(&mut self, ctx: &egui::Context) {
+        if self.sized_to_monitor {
+            return;
+        }
+        let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) else {
+            return;
+        };
+        // `monitor_size` can be computed with a stale pixels-per-point on the
+        // first frame, so wait until two consecutive frames agree.
+        if self.last_monitor_size != Some(monitor) {
+            self.last_monitor_size = Some(monitor);
+            return;
+        }
+        self.sized_to_monitor = true;
+        if ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+            || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+        {
+            return;
+        }
+        if monitor.x <= 1.0 || monitor.y <= 1.0 {
+            return;
+        }
+        let current = ctx.input(|i| i.content_rect().size());
+        let max = egui::vec2(monitor.x * 0.92, monitor.y * 0.92);
+        let target = egui::vec2(current.x.min(max.x), current.y.min(max.y));
+        if (target - current).length() > 1.0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("ResTree");
+                ui.separator();
+
+                for view in [ViewMode::Applications, ViewMode::ProcessTree] {
+                    if ui
+                        .selectable_label(self.view == view, view.label())
+                        .clicked()
+                    {
+                        self.view = view;
+                    }
+                }
+
+                ui.separator();
+                egui::ComboBox::from_id_salt("metric_selector")
+                    .selected_text(self.metric.short_name())
+                    .show_ui(ui, |ui| {
+                        for metric in ResourceMetric::ALL {
+                            ui.selectable_value(&mut self.metric, metric, metric.short_name());
+                        }
+                    });
+
+                ui.separator();
+                ui.label("Search");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("name or PID")
+                        .desired_width(170.0),
+                );
+                if !self.search.is_empty() && ui.small_button("x").clicked() {
+                    self.search.clear();
+                }
+
+                ui.separator();
+                let pause_label = if self.paused { "Resume" } else { "Pause" };
+                if ui.button(pause_label).clicked() {
+                    self.paused = !self.paused;
+                    self.collector.set_paused(self.paused);
+                }
+                if ui
+                    .button(if self.dark { "Light" } else { "Dark" })
+                    .clicked()
+                {
+                    self.dark = !self.dark;
+                }
+                if ui.button("Info").clicked() {
+                    self.show_info = true;
+                }
+            });
+
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                self.breadcrumb(ui);
+                ui.separator();
+                ui.label("Refresh");
+                let mut ms = self.interval_ms as f32;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut ms, 250.0..=5000.0)
+                            .suffix(" ms")
+                            .logarithmic(true),
+                    )
+                    .changed()
+                {
+                    self.interval_ms = ms.round() as u64;
+                    self.collector.set_interval_ms(self.interval_ms);
+                }
+                if let Some(snapshot) = &self.snapshot {
+                    ui.separator();
+                    ui.label(format!("{} processes", snapshot.process_count()));
+                }
+            });
+            ui.add_space(4.0);
+        });
+    }
+
+    fn breadcrumb(&mut self, ui: &mut egui::Ui) {
+        let path = self.root_paths[self.view.index()].clone();
+        let labels: Vec<String> = if let Some(cache) = &self.cache {
+            path.iter()
+                .map(|key| {
+                    cache
+                        .model
+                        .find_by_key(key)
+                        .map(|node| node.label.clone())
+                        .unwrap_or_else(|| key.clone())
+                })
+                .collect()
+        } else {
+            path.clone()
+        };
+
+        let mut navigate_to: Option<Vec<String>> = None;
+        for (index, label) in labels.iter().enumerate() {
+            if index > 0 {
+                ui.label(">");
+            }
+            if ui.link(label.as_str()).clicked() {
+                navigate_to = Some(path[..=index].to_vec());
+            }
+        }
+
+        if let Some(target) = navigate_to {
+            self.root_paths[self.view.index()] = target;
+            self.selection = None;
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(snapshot) = &self.snapshot {
+                    ui.label(format!(
+                        "Represented resident: {}",
+                        format_bytes(snapshot.total_memory_resident())
+                    ));
+                    ui.separator();
+                    ui.label(format!("RAM: {}", format_bytes(snapshot.total_memory)));
+                    ui.separator();
+                    ui.label(format!(
+                        "CPU core sum: {}",
+                        format_percent(snapshot.total_cpu_per_core() as f64)
+                    ));
+                    ui.separator();
+                    ui.label(format!(
+                        "CPU normalized: {}",
+                        format_percent(snapshot.total_cpu_normalized() as f64)
+                    ));
+                    ui.separator();
+                    ui.label(format!("{} logical CPUs", snapshot.logical_cpus));
+                } else {
+                    ui.label("Waiting for the first sample...");
+                }
+            });
+        });
+    }
+
+    fn details_panel(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::right("details")
+            .default_size(340.0)
+            .resizable(true)
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.heading("Details");
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.details_view() {
+                        DetailsView::Empty => {
+                            ui.label("No process data yet.");
+                        }
+                        DetailsView::Ended(key) => {
+                            ui.label("The selected process has ended.");
+                            ui.label(egui::RichText::new(key).monospace());
+                        }
+                        DetailsView::Node(data) => self.show_details(ui, data.as_ref()),
+                    });
+            });
+    }
+
+    fn details_view(&self) -> DetailsView {
+        let Some(cache) = &self.cache else {
+            return DetailsView::Empty;
+        };
+        if let Some(selection) = &self.selection {
+            let key = base_key(selection);
+            match cache.model.find_by_key(key) {
+                Some(node) => DetailsView::Node(Box::new(NodeDetails::from_node(node))),
+                None => DetailsView::Ended(selection.clone()),
+            }
+        } else {
+            DetailsView::Node(Box::new(NodeDetails::from_node(&cache.model)))
+        }
+    }
+
+    fn show_details(&mut self, ui: &mut egui::Ui, data: &NodeDetails) {
+        ui.heading(data.label.as_str());
+        ui.label(format!(
+            "{} - {}",
+            data.kind.label(),
+            self.metric.format_value(data.value)
+        ));
+        ui.separator();
+
+        if let Some(process) = &data.process {
+            egui::Grid::new("process_details_grid")
+                .num_columns(2)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    detail_row(ui, "PID", process.id.pid.to_string());
+                    detail_row(
+                        ui,
+                        "PPID",
+                        process
+                            .parent_pid
+                            .map(|pid| pid.to_string())
+                            .unwrap_or_else(|| "-".to_string()),
+                    );
+                    detail_row(ui, "Start time", format_start_time(process.id.start_time));
+                    detail_row(ui, "Status", format!("{:?}", process.status));
+                    detail_row(
+                        ui,
+                        "User",
+                        process
+                            .user
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    );
+                    detail_row(
+                        ui,
+                        "CPU (core)",
+                        format_percent(process.cpu_per_core as f64),
+                    );
+                    detail_row(
+                        ui,
+                        "CPU (norm)",
+                        format_percent(process.cpu_normalized as f64),
+                    );
+                    detail_row(ui, "Resident", format_bytes(process.memory_resident));
+                    detail_row(ui, "Virtual", format_bytes(process.memory_virtual));
+                    detail_row(
+                        ui,
+                        "Threads",
+                        process
+                            .thread_count
+                            .map(|count| count.to_string())
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    );
+                    detail_row(
+                        ui,
+                        "Access",
+                        if process.accessible { "ok" } else { "partial" }.to_string(),
+                    );
+                });
+
+            ui.add_space(4.0);
+            if let Some(path) = &process.exe_path {
+                ui.label(egui::RichText::new("Executable").strong());
+                ui.label(egui::RichText::new(path.as_str()).monospace());
+            }
+            if let Some(cmdline) = &process.cmdline {
+                ui.label(egui::RichText::new("Command line").strong());
+                ui.label(egui::RichText::new(cmdline.as_str()).monospace());
+            }
+        } else {
+            ui.label(format!(
+                "Aggregate: {}",
+                self.metric.format_value(data.value)
+            ));
+            ui.label(format!("{} direct children", data.total_children));
+        }
+
+        if !data.children.is_empty() {
+            ui.separator();
+            ui.label(
+                egui::RichText::new(if data.kind.is_application() {
+                    "Processes"
+                } else {
+                    "Children"
+                })
+                .strong(),
+            );
+
+            let mut clicked: Option<String> = None;
+            for child in &data.children {
+                let label = format!("{}  {}", child.label, self.metric.format_value(child.value));
+                let selected = self.selection.as_deref() == Some(child.key.as_str());
+                if ui.selectable_label(selected, label).clicked() {
+                    clicked = Some(child.key.clone());
+                }
+            }
+            if data.total_children > data.children.len() {
+                ui.label(format!(
+                    "Showing {} of {} children.",
+                    data.children.len(),
+                    data.total_children
+                ));
+            }
+            if let Some(key) = clicked {
+                self.selection = Some(key);
+            }
+        }
+    }
+
+    fn central_panel(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let available = ui.available_size();
+            let (response, painter) = ui.allocate_painter(available, egui::Sense::click_and_drag());
+            let canvas = response.rect;
+            painter.rect_filled(
+                canvas,
+                egui::CornerRadius::ZERO,
+                ui.visuals().extreme_bg_color,
+            );
+
+            self.ensure_cache(canvas.width(), canvas.height());
+
+            let mut selection_action: Option<Option<String>> = None;
+            let mut drill_key: Option<String> = None;
+
+            {
+                let Some(cache) = &self.cache else {
+                    painter.text(
+                        canvas.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Waiting for process data...",
+                        egui::FontId::proportional(16.0),
+                        ui.visuals().text_color(),
+                    );
+                    return;
+                };
+
+                let hover_item = response.hover_pos().and_then(|pos| {
+                    cache
+                        .layout
+                        .hit(pos.x - canvas.left(), pos.y - canvas.top())
+                });
+
+                // Fills and borders.
+                for item in &cache.layout.items {
+                    let rect = to_screen(canvas, item.rect);
+                    let color = color_for(&item.color_key, self.dark, item.is_self);
+                    let matched =
+                        self.search.is_empty() || cache.matches.contains(base_key(&item.key));
+                    let fill = if matched { color } else { dim_color(color) };
+                    painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
+                    painter.rect_stroke(
+                        rect,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.0, border_color(self.dark)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+
+                // Labels: leaves first, then container badges on top.
+                for item in &cache.layout.items {
+                    if cache.containers.contains(&item.key) {
+                        continue;
+                    }
+                    let rect = to_screen(canvas, item.rect);
+                    let fill = color_for(&item.color_key, self.dark, item.is_self);
+                    draw_leaf_label(&painter, rect, &item.label, item.value, self.metric, fill);
+                }
+                for item in &cache.layout.items {
+                    if !cache.containers.contains(&item.key) {
+                        continue;
+                    }
+                    let rect = to_screen(canvas, item.rect);
+                    draw_container_badge(&painter, rect, &item.label, item.value, self.metric);
+                }
+
+                if let Some(item) = hover_item {
+                    let rect = to_screen(canvas, item.rect);
+                    painter.rect_stroke(
+                        rect,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 210, 80)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+
+                if let Some(selection) = &self.selection {
+                    if let Some(item) = cache.layout.find(selection) {
+                        let rect = to_screen(canvas, item.rect);
+                        painter.rect_stroke(
+                            rect,
+                            egui::CornerRadius::ZERO,
+                            egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+
+                if let Some(item) = hover_item {
+                    if let Some(node) = cache.model.find_by_key(base_key(&item.key)) {
+                        egui::Tooltip::for_widget(&response)
+                            .at_pointer()
+                            .show(|ui| {
+                                ui.strong(node.label.as_str());
+                                if let Some(process) = &node.process {
+                                    ui.label(format!(
+                                        "PID {}  PPID {}",
+                                        process.id.pid,
+                                        process
+                                            .parent_pid
+                                            .map(|pid| pid.to_string())
+                                            .unwrap_or_else(|| "-".to_string())
+                                    ));
+                                    ui.label(format!(
+                                        "CPU {} core / {} norm",
+                                        format_percent(process.cpu_per_core as f64),
+                                        format_percent(process.cpu_normalized as f64)
+                                    ));
+                                    ui.label(format!(
+                                        "Resident {}",
+                                        format_bytes(process.memory_resident)
+                                    ));
+                                    ui.label(format!(
+                                        "Virtual {}",
+                                        format_bytes(process.memory_virtual)
+                                    ));
+                                    if let Some(path) = &process.exe_path {
+                                        ui.label(egui::RichText::new(path.as_str()).monospace());
+                                    }
+                                } else {
+                                    ui.label(self.metric.format_value(node.value));
+                                    ui.label(format!("{} processes", node.children.len()));
+                                }
+                                if cache.model.value > 0.0 {
+                                    ui.label(format!(
+                                        "{:.1}% of represented total",
+                                        node.value / cache.model.value * 100.0
+                                    ));
+                                }
+                            });
+                    }
+                }
+
+                if response.clicked() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let hit = cache
+                            .layout
+                            .hit(pos.x - canvas.left(), pos.y - canvas.top())
+                            .map(|item| item.key.clone());
+                        selection_action = Some(hit);
+                    }
+                }
+                if response.double_clicked() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        drill_key = cache
+                            .layout
+                            .hit(pos.x - canvas.left(), pos.y - canvas.top())
+                            .map(|item| item.key.clone());
+                    }
+                }
+            }
+
+            if let Some(action) = selection_action {
+                self.selection = action;
+            }
+            if let Some(key) = drill_key {
+                self.drill_down(&key);
+            }
+        });
+    }
+
+    fn drill_down(&mut self, key: &str) {
+        let key = base_key(key);
+        let path = self
+            .cache
+            .as_ref()
+            .and_then(|cache| cache.model.find_by_key(key))
+            .map(|node| node.path.clone());
+        if let Some(path) = path {
+            if path.len() > 1 {
+                self.root_paths[self.view.index()] = path;
+                self.selection = Some(key.to_string());
+            }
+        }
+    }
+
+    fn ensure_cache(&mut self, width: f32, height: f32) {
+        let Some(snapshot) = self.snapshot.clone() else {
+            self.cache = None;
+            return;
+        };
+
+        let view = self.view;
+        let metric = self.metric;
+        let incoming_root_path = self.root_paths[view.index()].clone();
+        let width_px = width.round().max(1.0) as i32;
+        let height_px = height.round().max(1.0) as i32;
+
+        let incoming_key = CacheKey {
+            generation: self.generation,
+            view,
+            metric,
+            root_path: incoming_root_path.clone(),
+            search: self.search.clone(),
+            width: width_px,
+            height: height_px,
+        };
+        if self
+            .cache
+            .as_ref()
+            .map(|cache| cache.key == incoming_key)
+            .unwrap_or(false)
+        {
+            return;
+        }
+
+        let model = match view {
+            ViewMode::Applications => build_application_model(&snapshot, metric),
+            ViewMode::ProcessTree => build_process_tree(&snapshot, metric),
+        };
+
+        if let Some(selection) = &self.selection {
+            if model.find_by_key(base_key(selection)).is_none() {
+                self.selection = None;
+            }
+        }
+
+        let mut root_path = incoming_root_path;
+        let display_root = if root_path.len() <= 1 {
+            model.clone()
+        } else {
+            match model.find_by_path(&root_path) {
+                Some(node) => node.clone(),
+                None => {
+                    root_path = vec![model.key.clone()];
+                    model.clone()
+                }
+            }
+        };
+        self.root_paths[view.index()] = root_path.clone();
+
+        let mode = match view {
+            ViewMode::Applications => LayoutMode::Flat,
+            ViewMode::ProcessTree => LayoutMode::Nested,
+        };
+        let bounds = Rect::new(0.0, 0.0, width.max(1.0), height.max(1.0));
+        let layout = treemap::layout(&display_root, bounds, mode);
+
+        let containers: HashSet<String> = layout
+            .items
+            .iter()
+            .filter_map(|item| item.parent_key.clone())
+            .collect();
+        let matches = if self.search.is_empty() {
+            HashSet::new()
+        } else {
+            compute_matches(&model, &self.search)
+        };
+
+        self.cache = Some(Cache {
+            key: CacheKey {
+                generation: self.generation,
+                view,
+                metric,
+                root_path,
+                search: self.search.clone(),
+                width: width_px,
+                height: height_px,
+            },
+            model,
+            layout,
+            matches,
+            containers,
+        });
+    }
+
+    fn info_window(&mut self, ctx: &egui::Context) {
+        if !self.show_info {
+            return;
+        }
+        let mut open = self.show_info;
+        egui::Window::new("About ResTree")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(540.0)
+            .show(ctx, |ui| {
+                ui.heading("ResTree");
+                ui.label("Real-time process resource treemap.");
+                ui.separator();
+                ui.label(egui::RichText::new("Metrics").strong());
+                ui.label(ResourceMetric::MemoryResident.description());
+                ui.label(ResourceMetric::CpuPerCore.description());
+                ui.label(ResourceMetric::CpuNormalized.description());
+                ui.separator();
+                ui.label(egui::RichText::new("Accounting").strong());
+                ui.label(
+                    "The treemap root is the sum of represented process values, not total \
+                     physical RAM. Shared pages may be counted in more than one process.",
+                );
+                ui.label(
+                    "Process Tree View: a parent rectangle equals its own value plus all child \
+                     subtrees. The (self) rectangle is the parent's own share.",
+                );
+                ui.separator();
+                ui.label(egui::RichText::new("Limitations").strong());
+                ui.label("- Runs non-elevated; protected processes may show missing fields.");
+                ui.label(
+                    "- Windows reports Working Set; macOS reports Resident Memory. Private and \
+                     footprint metrics are not included in this MVP.",
+                );
+                ui.label(
+                    "- Application grouping uses normalized executable paths and a small \
+                     known-name table; all svchost.exe processes are grouped together.",
+                );
+                ui.label("- Thread and handle counts are not available in this MVP.");
+            });
+        self.show_info = open;
+    }
+}
+
+impl eframe::App for ResTreeApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.ensure_window_fits(ui.ctx());
+        self.poll();
+        ui.ctx().set_theme(if self.dark {
+            egui::ThemePreference::Dark
+        } else {
+            egui::ThemePreference::Light
+        });
+
+        self.toolbar(ui);
+        self.status_bar(ui);
+        self.details_panel(ui);
+        self.central_panel(ui);
+        self.info_window(ui.ctx());
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let persisted = Persisted {
+            view: self.view.as_u8(),
+            metric: self.metric.as_u8(),
+            dark: self.dark,
+            interval_ms: self.interval_ms,
+            root_paths: self.root_paths.clone(),
+        };
+        eframe::set_value(storage, SETTINGS_KEY, &persisted);
+    }
+}
+
+enum DetailsView {
+    Empty,
+    Ended(String),
+    Node(Box<NodeDetails>),
+}
+
+struct NodeDetails {
+    label: String,
+    kind: NodeKind,
+    value: f64,
+    process: Option<ProcessInfo>,
+    children: Vec<ChildDetails>,
+    total_children: usize,
+}
+
+struct ChildDetails {
+    key: String,
+    label: String,
+    value: f64,
+}
+
+impl NodeDetails {
+    fn from_node(node: &ResourceNode) -> Self {
+        let total_children = node.children.len();
+        let children = node
+            .children
+            .iter()
+            .take(MAX_DETAIL_CHILDREN)
+            .map(|child| ChildDetails {
+                key: child.key.clone(),
+                label: child.label.clone(),
+                value: child.value,
+            })
+            .collect();
+        Self {
+            label: node.label.clone(),
+            kind: node.kind,
+            value: node.value,
+            process: node.process.clone(),
+            children,
+            total_children,
+        }
+    }
+}
+
+fn detail_row(ui: &mut egui::Ui, key: &str, value: String) {
+    ui.label(key);
+    ui.label(value);
+    ui.end_row();
+}
+
+fn format_start_time(seconds: u64) -> String {
+    if seconds == 0 {
+        "unavailable".to_string()
+    } else {
+        format!("{} s since epoch", seconds)
+    }
+}
+
+fn compute_matches(root: &ResourceNode, query: &str) -> HashSet<String> {
+    fn visit(node: &ResourceNode, query: &str, out: &mut HashSet<String>) -> bool {
+        let self_match = node.label.to_lowercase().contains(query)
+            || node
+                .process
+                .as_ref()
+                .map(|process| process.id.pid.to_string().contains(query))
+                .unwrap_or(false);
+        let mut child_match = false;
+        for child in &node.children {
+            if visit(child, query, out) {
+                child_match = true;
+            }
+        }
+        if self_match || child_match {
+            out.insert(node.key.clone());
+            true
+        } else {
+            false
+        }
+    }
+
+    let mut out = HashSet::new();
+    visit(root, &query.to_lowercase(), &mut out);
+    out
+}
+
+fn to_screen(canvas: egui::Rect, rect: Rect) -> egui::Rect {
+    egui::Rect::from_min_size(
+        canvas.min + egui::vec2(rect.x, rect.y),
+        egui::vec2(rect.w, rect.h),
+    )
+}
+
+fn border_color(dark: bool) -> egui::Color32 {
+    if dark {
+        egui::Color32::from_black_alpha(130)
+    } else {
+        egui::Color32::from_white_alpha(170)
+    }
+}
+
+fn draw_leaf_label(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    label: &str,
+    value: f64,
+    metric: ResourceMetric,
+    fill: egui::Color32,
+) {
+    if rect.width() < 40.0 || rect.height() < 16.0 {
+        return;
+    }
+    let area = rect.width() * rect.height();
+    let size = (area.sqrt() * 0.075).clamp(9.0, 17.0);
+    let font = egui::FontId::proportional(size);
+    let text = if rect.height() >= 34.0 {
+        format!("{}\n{}", label, metric.format_value(value))
+    } else {
+        label.to_string()
+    };
+    let text_color = if luminance(fill) > 0.55 {
+        egui::Color32::BLACK
+    } else {
+        egui::Color32::WHITE
+    };
+    let clipped = painter.with_clip_rect(rect.shrink(3.0));
+    let galley = clipped.layout(text, font, text_color, (rect.width() - 6.0).max(1.0));
+    clipped.galley(rect.min + egui::vec2(3.0, 2.0), galley, text_color);
+}
+
+fn draw_container_badge(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    label: &str,
+    value: f64,
+    metric: ResourceMetric,
+) {
+    if rect.width() < 70.0 || rect.height() < 22.0 {
+        return;
+    }
+    let text = format!("{}  {}", label, metric.format_value(value));
+    let font = egui::FontId::proportional(11.0);
+    let color = egui::Color32::WHITE;
+    let galley = painter.layout_no_wrap(text, font, color);
+    let padding = egui::vec2(4.0, 2.0);
+    let badge_size = galley.size() + padding * 2.0;
+    let badge = egui::Rect::from_min_size(
+        rect.min + egui::vec2(1.0, 1.0),
+        badge_size.min(egui::vec2(
+            (rect.width() - 2.0).max(1.0),
+            (rect.height() - 2.0).max(1.0),
+        )),
+    );
+    painter.rect_filled(
+        badge,
+        egui::CornerRadius::ZERO,
+        egui::Color32::from_black_alpha(165),
+    );
+    painter.galley(badge.min + padding, galley, color);
+}
+
+fn luminance(color: egui::Color32) -> f32 {
+    let r = color.r() as f32 / 255.0;
+    let g = color.g() as f32 / 255.0;
+    let b = color.b() as f32 / 255.0;
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn color_for(key: &str, dark: bool, is_self: bool) -> egui::Color32 {
+    if key == "root" || key == "orphans" {
+        return if dark {
+            egui::Color32::from_gray(70)
+        } else {
+            egui::Color32::from_gray(190)
+        };
+    }
+    let hue = (fnv1a(key) % 360) as f32 / 360.0;
+    let (saturation, value) = if dark { (0.55, 0.78) } else { (0.42, 0.86) };
+    let color = hsv_to_rgb(hue, saturation, value);
+    if is_self {
+        scale_color(color, 0.72)
+    } else {
+        color
+    }
+}
+
+fn dim_color(color: egui::Color32) -> egui::Color32 {
+    let gray = ((color.r() as u16 + color.g() as u16 + color.b() as u16) / 3) as u8;
+    egui::Color32::from_rgb(gray / 2, gray / 2, gray / 2)
+}
+
+fn scale_color(color: egui::Color32, factor: f32) -> egui::Color32 {
+    let scale = |channel: u8| (channel as f32 * factor).clamp(0.0, 255.0) as u8;
+    egui::Color32::from_rgb(scale(color.r()), scale(color.g()), scale(color.b()))
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> egui::Color32 {
+    let h = h.rem_euclid(1.0);
+    let sector = (h * 6.0).floor();
+    let fraction = h * 6.0 - sector;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - fraction * s);
+    let t = v * (1.0 - (1.0 - fraction) * s);
+    let (r, g, b) = match sector as i32 % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    egui::Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
+
+fn fnv1a(text: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in text.bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hsv_colors_are_opaque_and_distinct() {
+        let a = color_for("exe:/apps/a.exe", true, false);
+        let b = color_for("exe:/apps/b.exe", true, false);
+        assert_eq!(a.a(), 255);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn match_collects_ancestors() {
+        let root = ResourceNode {
+            key: "root".to_string(),
+            label: "All".to_string(),
+            kind: NodeKind::Root,
+            value: 10.0,
+            own_value: 0.0,
+            children: vec![ResourceNode {
+                key: "app:a".to_string(),
+                label: "Alpha".to_string(),
+                kind: NodeKind::Application,
+                value: 10.0,
+                own_value: 0.0,
+                children: vec![ResourceNode {
+                    key: "p:1:2".to_string(),
+                    label: "child".to_string(),
+                    kind: NodeKind::Process,
+                    value: 10.0,
+                    own_value: 10.0,
+                    children: vec![],
+                    path: vec![],
+                    process: None,
+                    color_key: "a".to_string(),
+                }],
+                path: vec![],
+                process: None,
+                color_key: "a".to_string(),
+            }],
+            path: vec![],
+            process: None,
+            color_key: "root".to_string(),
+        };
+
+        let matches = compute_matches(&root, "alpha");
+        assert!(matches.contains("root"));
+        assert!(matches.contains("app:a"));
+        assert!(!matches.contains("p:1:2"));
+    }
+}

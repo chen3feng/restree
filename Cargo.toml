@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/restree-core",
+    "crates/restree-collector",
+    "crates/restree-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+restree-core = { path = "crates/restree-core" }
+restree-collector = { path = "crates/restree-collector" }

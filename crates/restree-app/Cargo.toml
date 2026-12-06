@@ -1,0 +1,17 @@
+[package]
+name = "restree-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ResTree desktop application"
+
+[[bin]]
+name = "restree"
+path = "src/main.rs"
+
+[dependencies]
+restree-core = { workspace = true }
+restree-collector = { workspace = true }
+eframe = { version = "0.38.0", features = ["persistence"] }
+egui = "0.38.0"
+serde = { version = "1.0.229", features = ["derive"] }

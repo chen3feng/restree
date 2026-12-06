@@ -1,0 +1,10 @@
+[package]
+name = "restree-collector"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Background process sampling for ResTree"
+
+[dependencies]
+restree-core = { workspace = true }
+sysinfo = "0.40.5"
