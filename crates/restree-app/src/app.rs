@@ -1,12 +1,16 @@
 use std::collections::HashSet;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui;
-use restree_collector::Collector;
+use restree_collector::{Collector, KillMode, KillReport};
 use restree_core::format::{format_bytes, format_percent};
 use restree_core::node::{base_key, NodeKind, ProcessInfo, ResourceNode};
 use restree_core::treemap::{self, LayoutMode, Rect, TreemapLayout};
-use restree_core::{build_application_model, build_process_tree, ProcessSnapshot, ResourceMetric};
+use restree_core::{
+    build_application_model, build_process_tree, ProcessId, ProcessSnapshot, ResourceMetric,
+};
 use serde::{Deserialize, Serialize};
 
 const SETTINGS_KEY: &str = "restree_settings";
@@ -77,6 +81,29 @@ struct Cache {
     containers: HashSet<String>,
 }
 
+#[derive(Clone)]
+struct ContextTarget {
+    key: String,
+    label: String,
+    kind: NodeKind,
+    is_self: bool,
+    process_ids: Vec<ProcessId>,
+    subtree_ids: Vec<ProcessId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KillScope {
+    Process,
+    Subtree,
+}
+
+struct PendingKill {
+    label: String,
+    scope_label: String,
+    ids: Vec<ProcessId>,
+    mode: KillMode,
+}
+
 pub struct ResTreeApp {
     collector: Collector,
     snapshot: Option<Arc<ProcessSnapshot>>,
@@ -93,6 +120,10 @@ pub struct ResTreeApp {
     cache: Option<Cache>,
     sized_to_monitor: bool,
     last_monitor_size: Option<egui::Vec2>,
+    context_target: Option<ContextTarget>,
+    pending_kill: Option<PendingKill>,
+    kill_rx: Option<Receiver<KillReport>>,
+    kill_result: Option<Result<KillReport, String>>,
 }
 
 impl ResTreeApp {
@@ -138,6 +169,10 @@ impl ResTreeApp {
             cache: None,
             sized_to_monitor: false,
             last_monitor_size: None,
+            context_target: None,
+            pending_kill: None,
+            kill_rx: None,
+            kill_result: None,
         };
         app.collector.set_interval_ms(app.interval_ms);
         app
@@ -486,6 +521,10 @@ impl ResTreeApp {
 
             let mut selection_action: Option<Option<String>> = None;
             let mut drill_key: Option<String> = None;
+            let mut secondary_click = false;
+            let mut new_context: Option<ContextTarget> = None;
+            let menu_target: Option<ContextTarget>;
+            let mut menu_action: Option<(KillMode, KillScope)> = None;
 
             {
                 let Some(cache) = &self.cache else {
@@ -585,48 +624,56 @@ impl ResTreeApp {
                     }
                 }
 
+                // Hide the hover tooltip while the context menu is open: tooltips render
+                // above popups, so otherwise the process info would cover the menu.
+                let context_menu_active =
+                    response.secondary_clicked() || self.context_target.is_some();
                 if let Some(item) = hover_item {
-                    if let Some(node) = cache.model.find_by_key(base_key(&item.key)) {
-                        egui::Tooltip::for_widget(&response)
-                            .at_pointer()
-                            .show(|ui| {
-                                ui.strong(node.label.as_str());
-                                if let Some(process) = &node.process {
-                                    ui.label(format!(
-                                        "PID {}  PPID {}",
-                                        process.id.pid,
-                                        process
-                                            .parent_pid
-                                            .map(|pid| pid.to_string())
-                                            .unwrap_or_else(|| "-".to_string())
-                                    ));
-                                    ui.label(format!(
-                                        "CPU {} core / {} norm",
-                                        format_percent(process.cpu_per_core as f64),
-                                        format_percent(process.cpu_normalized as f64)
-                                    ));
-                                    ui.label(format!(
-                                        "Resident {}",
-                                        format_bytes(process.memory_resident)
-                                    ));
-                                    ui.label(format!(
-                                        "Virtual {}",
-                                        format_bytes(process.memory_virtual)
-                                    ));
-                                    if let Some(path) = &process.exe_path {
-                                        ui.label(egui::RichText::new(path.as_str()).monospace());
+                    if !context_menu_active {
+                        if let Some(node) = cache.model.find_by_key(base_key(&item.key)) {
+                            egui::Tooltip::for_widget(&response)
+                                .at_pointer()
+                                .show(|ui| {
+                                    ui.strong(node.label.as_str());
+                                    if let Some(process) = &node.process {
+                                        ui.label(format!(
+                                            "PID {}  PPID {}",
+                                            process.id.pid,
+                                            process
+                                                .parent_pid
+                                                .map(|pid| pid.to_string())
+                                                .unwrap_or_else(|| "-".to_string())
+                                        ));
+                                        ui.label(format!(
+                                            "CPU {} core / {} norm",
+                                            format_percent(process.cpu_per_core as f64),
+                                            format_percent(process.cpu_normalized as f64)
+                                        ));
+                                        ui.label(format!(
+                                            "Resident {}",
+                                            format_bytes(process.memory_resident)
+                                        ));
+                                        ui.label(format!(
+                                            "Virtual {}",
+                                            format_bytes(process.memory_virtual)
+                                        ));
+                                        if let Some(path) = &process.exe_path {
+                                            ui.label(
+                                                egui::RichText::new(path.as_str()).monospace(),
+                                            );
+                                        }
+                                    } else {
+                                        ui.label(self.metric.format_value(node.value));
+                                        ui.label(format!("{} processes", node.children.len()));
                                     }
-                                } else {
-                                    ui.label(self.metric.format_value(node.value));
-                                    ui.label(format!("{} processes", node.children.len()));
-                                }
-                                if cache.model.value > 0.0 {
-                                    ui.label(format!(
-                                        "{:.1}% of represented total",
-                                        node.value / cache.model.value * 100.0
-                                    ));
-                                }
-                            });
+                                    if cache.model.value > 0.0 {
+                                        ui.label(format!(
+                                            "{:.1}% of represented total",
+                                            node.value / cache.model.value * 100.0
+                                        ));
+                                    }
+                                });
+                        }
                     }
                 }
 
@@ -645,6 +692,138 @@ impl ResTreeApp {
                             .layout
                             .hit(pos.x - canvas.left(), pos.y - canvas.top())
                             .map(|item| item.key.clone());
+                    }
+                }
+
+                if response.secondary_clicked() {
+                    secondary_click = true;
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let hit = cache
+                            .layout
+                            .hit(pos.x - canvas.left(), pos.y - canvas.top());
+                        new_context = hit.and_then(|item| {
+                            build_context_target(&cache.model, base_key(&item.key), item.is_self)
+                        });
+                    }
+                }
+
+                menu_target = if secondary_click {
+                    new_context.clone()
+                } else {
+                    self.context_target.clone()
+                };
+
+                // Skip the popup entirely when the click landed on empty space, so no
+                // "no process here" menu appears; an already-open menu still renders.
+                if menu_target.is_some() || response.context_menu_opened() {
+                    response.context_menu(|ui| {
+                        let Some(target) = &menu_target else {
+                            return;
+                        };
+                        ui.label(egui::RichText::new(target.label.as_str()).strong());
+                        ui.separator();
+                        match target.kind {
+                            NodeKind::Root => {
+                                ui.label("No kill action for the root.");
+                            }
+                            NodeKind::Application
+                            | NodeKind::Uncategorized
+                            | NodeKind::OrphanGroup => {
+                                let noun = if target.kind == NodeKind::OrphanGroup {
+                                    "orphan group"
+                                } else {
+                                    "application"
+                                };
+                                let count = target.subtree_ids.len();
+                                let processes = format!(
+                                    "{count} process{}",
+                                    if count == 1 { "" } else { "es" }
+                                );
+                                if ui
+                                    .button(format!("Terminate {noun} ({processes})"))
+                                    .clicked()
+                                {
+                                    menu_action = Some((KillMode::Graceful, KillScope::Subtree));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(format!("Force kill {noun} ({processes})"))
+                                    .clicked()
+                                {
+                                    menu_action = Some((KillMode::Force, KillScope::Subtree));
+                                    ui.close();
+                                }
+                            }
+                            NodeKind::Process => {
+                                if ui.button("Terminate process").clicked() {
+                                    menu_action = Some((KillMode::Graceful, KillScope::Process));
+                                    ui.close();
+                                }
+                                if ui.button("Force kill process").clicked() {
+                                    menu_action = Some((KillMode::Force, KillScope::Process));
+                                    ui.close();
+                                }
+                                if !target.is_self && target.subtree_ids.len() > 1 {
+                                    ui.separator();
+                                    let count = target.subtree_ids.len();
+                                    if ui
+                                        .button(format!(
+                                            "Terminate process tree ({count} processes)"
+                                        ))
+                                        .clicked()
+                                    {
+                                        menu_action =
+                                            Some((KillMode::Graceful, KillScope::Subtree));
+                                        ui.close();
+                                    }
+                                    if ui
+                                        .button(format!(
+                                            "Force kill process tree ({count} processes)"
+                                        ))
+                                        .clicked()
+                                    {
+                                        menu_action = Some((KillMode::Force, KillScope::Subtree));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+
+            if secondary_click {
+                self.context_target = new_context.clone();
+                if let Some(target) = &new_context {
+                    self.selection = Some(target.key.clone());
+                }
+            } else if !response.context_menu_opened() {
+                self.context_target = None;
+            }
+
+            if let Some((mode, scope)) = menu_action {
+                if let Some(target) = menu_target {
+                    let ids = match scope {
+                        KillScope::Process => target.process_ids.clone(),
+                        KillScope::Subtree => target.subtree_ids.clone(),
+                    };
+                    if !ids.is_empty() {
+                        let scope_label = match (target.kind, scope) {
+                            (NodeKind::Process, KillScope::Process) => "process".to_string(),
+                            (NodeKind::Process, KillScope::Subtree) => {
+                                format!("process tree ({} processes)", ids.len())
+                            }
+                            (NodeKind::OrphanGroup, _) => {
+                                format!("orphan group ({} processes)", ids.len())
+                            }
+                            _ => format!("application ({} processes)", ids.len()),
+                        };
+                        self.pending_kill = Some(PendingKill {
+                            label: target.label.clone(),
+                            scope_label,
+                            ids,
+                            mode,
+                        });
                     }
                 }
             }
@@ -792,6 +971,13 @@ impl ResTreeApp {
                      subtrees. The (self) rectangle is the parent's own share.",
                 );
                 ui.separator();
+                ui.label(egui::RichText::new("Killing").strong());
+                ui.label(
+                    "Right-click a rectangle to terminate or force-kill a process, application \
+                     or process tree. Windows graceful termination uses WM_CLOSE for GUI windows \
+                     or Ctrl-C for console processes.",
+                );
+                ui.separator();
                 ui.label(egui::RichText::new("Limitations").strong());
                 ui.label("- Runs non-elevated; protected processes may show missing fields.");
                 ui.label(
@@ -806,12 +992,173 @@ impl ResTreeApp {
             });
         self.show_info = open;
     }
+
+    fn poll_kill(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = &self.kill_rx else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(report) => {
+                self.kill_result = Some(Ok(report));
+                self.kill_rx = None;
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.kill_rx = None;
+                self.kill_result = Some(Err("the kill worker stopped unexpectedly".to_string()));
+            }
+        }
+    }
+
+    fn start_kill(&mut self, pending: PendingKill) {
+        let (sender, receiver) = mpsc::channel();
+        let ids = pending.ids;
+        let mode = pending.mode;
+        std::thread::spawn(move || {
+            let report = restree_collector::kill_processes(&ids, mode);
+            let _ = sender.send(report);
+        });
+        self.kill_rx = Some(receiver);
+    }
+
+    fn kill_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(pending) = self.pending_kill.take() {
+            let mut confirm = false;
+            let mut cancel = false;
+            let modal = egui::Modal::new(egui::Id::unique("kill_confirm")).show(ctx, |ui| {
+                ui.set_width(420.0);
+                let verb = match pending.mode {
+                    KillMode::Graceful => "Terminate",
+                    KillMode::Force => "Force kill",
+                };
+                ui.heading(format!("{verb} {}?", pending.scope_label));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(pending.label.as_str()).strong());
+                if pending.ids.len() == 1 {
+                    ui.label(format!("PID {}", pending.ids[0].pid));
+                } else {
+                    ui.label(format!("{} processes", pending.ids.len()));
+                    let pids: Vec<String> = pending
+                        .ids
+                        .iter()
+                        .take(8)
+                        .map(|id| id.pid.to_string())
+                        .collect();
+                    ui.label(format!(
+                        "PIDs: {}{}",
+                        pids.join(", "),
+                        if pending.ids.len() > pids.len() {
+                            ", ..."
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                ui.add_space(6.0);
+                match pending.mode {
+                    KillMode::Graceful => {
+                        ui.label("The process is asked to exit and may ignore the request.");
+                    }
+                    KillMode::Force => {
+                        ui.label("This cannot be undone. Unsaved work will be lost.");
+                    }
+                }
+                if cfg!(windows) && pending.mode == KillMode::Graceful {
+                    ui.label(
+                        "Windows: GUI apps receive WM_CLOSE; console apps receive Ctrl-C, \
+                         which is also delivered to other processes sharing the console.",
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let confirm_label = match pending.mode {
+                        KillMode::Graceful => "Terminate",
+                        KillMode::Force => "Force kill",
+                    };
+                    if ui.button(confirm_label).clicked() {
+                        confirm = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if confirm {
+                self.start_kill(pending);
+            } else if !cancel && !modal.should_close() {
+                self.pending_kill = Some(pending);
+            }
+        }
+
+        if self.kill_rx.is_some() {
+            egui::Modal::new(egui::Id::unique("kill_progress")).show(ctx, |ui| {
+                ui.set_width(280.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Killing processes...");
+                });
+            });
+        }
+
+        if let Some(result) = self.kill_result.take() {
+            let mut close = false;
+            let modal = egui::Modal::new(egui::Id::unique("kill_result")).show(ctx, |ui| {
+                ui.set_width(460.0);
+                match &result {
+                    Ok(report) => {
+                        let verb = match report.mode {
+                            KillMode::Graceful => "Terminated",
+                            KillMode::Force => "Force-killed",
+                        };
+                        if report.all_succeeded() {
+                            ui.heading(format!(
+                                "{verb} {} process{}.",
+                                report.requested,
+                                if report.requested == 1 { "" } else { "es" }
+                            ));
+                        } else {
+                            ui.heading(format!(
+                                "{verb} {} of {} processes.",
+                                report.succeeded, report.requested
+                            ));
+                            ui.separator();
+                            ui.label("Failures:");
+                            egui::ScrollArea::vertical()
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    for failure in &report.failures {
+                                        ui.label(format!(
+                                            "PID {}: {}",
+                                            failure.id.pid, failure.error
+                                        ));
+                                    }
+                                });
+                        }
+                    }
+                    Err(error) => {
+                        ui.heading("Kill failed");
+                        ui.label(error.as_str());
+                    }
+                }
+                ui.add_space(8.0);
+                if ui.button("OK").clicked() {
+                    close = true;
+                }
+            });
+            if !close && !modal.should_close() {
+                self.kill_result = Some(result);
+            }
+        }
+    }
 }
 
 impl eframe::App for ResTreeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.ensure_window_fits(ui.ctx());
         self.poll();
+        self.poll_kill(ui.ctx());
         ui.ctx().set_theme(if self.dark {
             egui::ThemePreference::Dark
         } else {
@@ -823,6 +1170,7 @@ impl eframe::App for ResTreeApp {
         self.details_panel(ui);
         self.central_panel(ui);
         self.info_window(ui.ctx());
+        self.kill_dialogs(ui.ctx());
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -893,6 +1241,41 @@ fn format_start_time(seconds: u64) -> String {
         "unavailable".to_string()
     } else {
         format!("{} s since epoch", seconds)
+    }
+}
+
+fn build_context_target(model: &ResourceNode, key: &str, is_self: bool) -> Option<ContextTarget> {
+    let node = model.find_by_key(key)?;
+    if node.kind == NodeKind::Root {
+        return None;
+    }
+
+    let mut process_ids = Vec::new();
+    if let Some(process) = &node.process {
+        process_ids.push(process.id);
+    }
+    let mut subtree_ids = Vec::new();
+    collect_process_ids_postorder(node, &mut subtree_ids);
+    if process_ids.is_empty() && subtree_ids.is_empty() {
+        return None;
+    }
+
+    Some(ContextTarget {
+        key: key.to_string(),
+        label: node.label.clone(),
+        kind: node.kind,
+        is_self,
+        process_ids,
+        subtree_ids,
+    })
+}
+
+fn collect_process_ids_postorder(node: &ResourceNode, out: &mut Vec<ProcessId>) {
+    for child in &node.children {
+        collect_process_ids_postorder(child, out);
+    }
+    if let Some(process) = &node.process {
+        out.push(process.id);
     }
 }
 
@@ -1173,5 +1556,82 @@ mod tests {
         assert!(matches.contains("root"));
         assert!(matches.contains("app:a"));
         assert!(!matches.contains("p:1:2"));
+    }
+
+    fn process_node(pid: u32, start_time: u64) -> ResourceNode {
+        ResourceNode {
+            key: ProcessId::new(pid, start_time).key(),
+            label: format!("proc{pid}"),
+            kind: NodeKind::Process,
+            value: 1.0,
+            own_value: 1.0,
+            children: vec![],
+            path: vec![],
+            process: Some(ProcessInfo {
+                id: ProcessId::new(pid, start_time),
+                parent_pid: None,
+                name: format!("proc{pid}"),
+                exe_path: None,
+                cmdline: None,
+                user: None,
+                status: restree_core::ProcessStatus::Running,
+                cpu_per_core: 0.0,
+                cpu_normalized: 0.0,
+                memory_resident: 1,
+                memory_virtual: 1,
+                thread_count: None,
+                accessible: true,
+            }),
+            color_key: format!("p{pid}"),
+        }
+    }
+
+    fn sample_model() -> ResourceNode {
+        let mut parent = process_node(1, 100);
+        parent.children = vec![process_node(2, 200), process_node(3, 300)];
+        ResourceNode {
+            key: "root".to_string(),
+            label: "All".to_string(),
+            kind: NodeKind::Root,
+            value: 3.0,
+            own_value: 0.0,
+            children: vec![ResourceNode {
+                key: "app:a".to_string(),
+                label: "Alpha".to_string(),
+                kind: NodeKind::Application,
+                value: 3.0,
+                own_value: 0.0,
+                children: vec![parent],
+                path: vec![],
+                process: None,
+                color_key: "a".to_string(),
+            }],
+            path: vec![],
+            process: None,
+            color_key: "root".to_string(),
+        }
+    }
+
+    #[test]
+    fn context_target_rejects_the_root() {
+        assert!(build_context_target(&sample_model(), "root", false).is_none());
+    }
+
+    #[test]
+    fn context_target_for_application_collects_every_process() {
+        let target = build_context_target(&sample_model(), "app:a", false).expect("app target");
+        assert_eq!(target.kind, NodeKind::Application);
+        assert!(target.process_ids.is_empty());
+        let pids: Vec<u32> = target.subtree_ids.iter().map(|id| id.pid).collect();
+        assert_eq!(pids, vec![2, 3, 1]);
+    }
+
+    #[test]
+    fn context_target_for_process_separates_self_from_subtree() {
+        let key = ProcessId::new(1, 100).key();
+        let target = build_context_target(&sample_model(), &key, false).expect("process target");
+        assert_eq!(target.kind, NodeKind::Process);
+        assert_eq!(target.process_ids, vec![ProcessId::new(1, 100)]);
+        assert_eq!(target.subtree_ids.len(), 3);
     }
 }

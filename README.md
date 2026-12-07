@@ -27,6 +27,8 @@ notarization yet.
 - Click to select, double-click to drill down, breadcrumb navigation.
 - Hover highlighting and tooltips with name, PID, PPID, CPU, memory and executable path.
 - Search by process name or PID; non-matches are dimmed.
+- Right-click a rectangle to terminate or force-kill a process, application or process tree,
+  with a confirmation dialog.
 - Details panel with process fields and the selected application's child list.
 - Dark and light themes.
 - Configurable refresh interval (250–5000 ms) and pause.
@@ -65,6 +67,7 @@ portable: copy it and run it; there are no runtime data files next to it.
 | Info | Open metric semantics, accounting rules and limitations. |
 | Refresh slider | Sampling interval, 250–5000 ms. |
 | Breadcrumb | Navigate back up the current drill-down path. |
+| Right-click | Terminate or force-kill the process, application or process tree under the cursor. |
 
 Double-clicking a rectangle drills into that node. In the Application View this shows the
 application's processes; in the Process Tree View it shows the process subtree.
@@ -97,7 +100,12 @@ core). Values vary with process count, refresh interval and GPU backend.
 ResTree runs non-elevated and never attempts privilege escalation. Some fields are
 unavailable for protected or higher-integrity processes on Windows, and for processes owned
 by other users on macOS. Missing fields are shown as `unavailable`; a process with partial
-data is marked `partial` in the details panel.
+data is marked `partial` in the details panel. For the same reason, killing protected or
+other-user processes can fail; the result dialog reports which PIDs failed.
+
+On Windows, *terminate* sends `WM_CLOSE` to the process's main window, or `Ctrl-C` to its
+console. `Ctrl-C` is delivered to every process attached to that console, so other processes
+sharing it may also receive the signal. *Force kill* uses `TerminateProcess` semantics.
 
 Other MVP limitations:
 

@@ -8,3 +8,11 @@ description = "Background process sampling for ResTree"
 [dependencies]
 restree-core = { workspace = true }
 sysinfo = "0.40.5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
