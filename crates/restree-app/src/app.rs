@@ -358,33 +358,43 @@ impl ResTreeApp {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if let Some(snapshot) = &self.snapshot {
-                    ui.label(format!(
-                        "Represented resident: {}",
-                        format_bytes(snapshot.total_memory_resident())
-                    ));
+                    status_label(
+                        ui,
+                        format!(
+                            "Represented resident: {}",
+                            format_bytes(snapshot.total_memory_resident())
+                        ),
+                    );
                     ui.separator();
-                    ui.label(format!("RAM: {}", format_bytes(snapshot.total_memory)));
+                    status_label(ui, format!("RAM: {}", format_bytes(snapshot.total_memory)));
                     ui.separator();
-                    ui.label(format!(
-                        "CPU core sum: {}",
-                        format_percent(snapshot.total_cpu_per_core() as f64)
-                    ));
+                    status_label(
+                        ui,
+                        format!(
+                            "CPU core sum: {}",
+                            format_percent(snapshot.total_cpu_per_core() as f64)
+                        ),
+                    );
                     ui.separator();
-                    ui.label(format!(
-                        "CPU normalized: {}",
-                        format_percent(snapshot.total_cpu_normalized() as f64)
-                    ));
+                    status_label(
+                        ui,
+                        format!(
+                            "CPU normalized: {}",
+                            format_percent(snapshot.total_cpu_normalized() as f64)
+                        ),
+                    );
                     ui.separator();
-                    ui.label(format!("{} logical CPUs", snapshot.logical_cpus));
+                    status_label(ui, format!("{} logical CPUs", snapshot.logical_cpus));
                     if let Some(gpu) = snapshot.gpu_memory {
                         ui.separator();
-                        ui.label(device_gpu_label(gpu));
+                        status_label(ui, device_gpu_label(gpu));
                     }
                     if let Some(pressure) = snapshot.memory_pressure {
                         ui.separator();
-                        ui.label(pressure_label(pressure, self.dark));
+                        status_label(ui, pressure_label(pressure, self.dark));
                         if let Some(hint) = self.pressure_hint(pressure) {
-                            ui.label(
+                            status_label(
+                                ui,
                                 egui::RichText::new(hint)
                                     .color(pressure_color(pressure, self.dark)),
                             );
@@ -392,15 +402,18 @@ impl ResTreeApp {
                     }
                     if let Some(swap) = snapshot.swap {
                         ui.separator();
-                        ui.label(swap_label(swap));
+                        status_label(ui, swap_label(swap));
                     }
                     ui.separator();
-                    ui.label(format!(
-                        "Page-ins: {}",
-                        format_page_in_rate(snapshot.page_ins_per_sec)
-                    ));
+                    status_label(
+                        ui,
+                        format!(
+                            "Page-ins: {}",
+                            format_page_in_rate(snapshot.page_ins_per_sec)
+                        ),
+                    );
                 } else {
-                    ui.label("Waiting for the first sample...");
+                    status_label(ui, "Waiting for the first sample...");
                 }
             });
         });
@@ -1377,6 +1390,15 @@ fn detail_row(ui: &mut egui::Ui, key: &str, value: String) {
     ui.label(key);
     ui.label(value);
     ui.end_row();
+}
+
+/// One status-bar item, kept on a single line.
+///
+/// The status row wraps between items; without this a value such as
+/// `Page-ins: 22.2/s` is split at the space and the number lands alone on the
+/// next line.
+fn status_label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend))
 }
 
 /// Status-bar text for device-level GPU memory.
