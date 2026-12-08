@@ -2752,6 +2752,7 @@ dependencies = [
 name = "restree-collector"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "restree-core",
  "sysinfo",
  "windows-sys 0.61.2",

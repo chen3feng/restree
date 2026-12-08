@@ -10,12 +10,18 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use restree_core::{GpuMemoryInfo, ProcessId, ProcessSample, ProcessSnapshot, ProcessStatus};
+#[cfg(test)]
+use restree_core::MemoryPressure;
+use restree_core::{
+    GpuMemoryInfo, ProcessId, ProcessSample, ProcessSnapshot, ProcessStatus, SwapInfo,
+};
 use sysinfo::{Pid, ProcessStatus as SysProcessStatus, System, Users};
 
 mod gpu;
+mod memory;
 
 pub use gpu::{device_memory, process_memory};
+pub use memory::{format_page_in_rate, MemoryReading, MemorySampler};
 
 /// Called after a new snapshot is published. Must be cheap and thread-safe.
 pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
@@ -104,6 +110,7 @@ fn run(
 
     let mut users = Users::new_with_refreshed_list().ok();
     let mut last_users_refresh = Instant::now();
+    let mut memory_sampler = MemorySampler::new();
 
     // sysinfo needs two refreshes before process CPU percentages are meaningful.
     thread::sleep(Duration::from_millis(250));
@@ -126,11 +133,17 @@ fn run(
         }
 
         generation = generation.wrapping_add(1);
+        let taken_at = Instant::now();
+        let memory = memory_sampler.sample(
+            taken_at,
+            SwapInfo::new(system.used_swap(), system.total_swap()),
+        );
         let snapshot = Arc::new(build_snapshot(
             &system,
             users.as_ref(),
             gpu::process_memory(),
             gpu::device_memory(),
+            memory,
         ));
 
         if let Ok(mut state) = shared.lock() {
@@ -150,6 +163,7 @@ fn build_snapshot(
     users: Option<&Users>,
     gpu_per_process: HashMap<u32, u64>,
     gpu_device: Option<GpuMemoryInfo>,
+    memory: MemoryReading,
 ) -> ProcessSnapshot {
     let logical_cpus = system.cpus().len().max(1);
     let total_memory = system.total_memory();
@@ -209,6 +223,9 @@ fn build_snapshot(
         logical_cpus,
         total_memory,
         gpu_memory: gpu_device,
+        memory_pressure: memory.pressure,
+        swap: memory.swap,
+        page_ins_per_sec: memory.page_ins_per_sec,
         processes,
     }
 }
@@ -441,13 +458,17 @@ mod windows_kill {
 mod tests {
     use super::*;
 
+    fn no_memory() -> MemoryReading {
+        MemoryReading::default()
+    }
+
     #[test]
     fn snapshot_has_processes_and_sane_totals() {
         let mut system = System::new_all().expect("sysinfo should initialize");
         thread::sleep(Duration::from_millis(200));
         system.refresh_all();
 
-        let snapshot = build_snapshot(&system, None, HashMap::new(), None);
+        let snapshot = build_snapshot(&system, None, HashMap::new(), None, no_memory());
         assert!(!snapshot.processes.is_empty());
         assert!(snapshot.logical_cpus >= 1);
         assert!(snapshot.total_memory > 0);
@@ -460,7 +481,7 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         system.refresh_all();
 
-        let snapshot = build_snapshot(&system, None, HashMap::new(), None);
+        let snapshot = build_snapshot(&system, None, HashMap::new(), None, no_memory());
 
         // No per-process map means "unknown", never a fabricated zero.
         assert!(snapshot.processes.iter().all(|p| p.memory_gpu.is_none()));
@@ -485,7 +506,7 @@ mod tests {
             used: 100,
             total: None,
         };
-        let snapshot = build_snapshot(&system, None, map, Some(device));
+        let snapshot = build_snapshot(&system, None, map, Some(device), no_memory());
 
         let sampled = snapshot.by_pid(pid).expect("sampled pid should be present");
         assert_eq!(sampled.memory_gpu, Some(7 * 1024 * 1024));
@@ -498,6 +519,33 @@ mod tests {
             .all(|p| p.memory_gpu == Some(0)));
         assert_eq!(snapshot.total_memory_gpu(), Some(7 * 1024 * 1024));
         assert_eq!(snapshot.gpu_memory, Some(device));
+    }
+
+    #[test]
+    fn memory_reading_reaches_the_snapshot_unchanged() {
+        // The machine-wide figures are copied through, not recomputed, so a
+        // wrong field assignment shows up here.
+        let system = System::new_all().expect("sysinfo should initialize");
+        let reading = MemoryReading {
+            pressure: Some(MemoryPressure::Critical),
+            swap: Some(SwapInfo {
+                used: 900,
+                total: 1000,
+            }),
+            page_ins_per_sec: Some(1234.5),
+        };
+
+        let snapshot = build_snapshot(&system, None, HashMap::new(), None, reading);
+
+        assert_eq!(snapshot.memory_pressure, Some(MemoryPressure::Critical));
+        assert_eq!(
+            snapshot.swap,
+            Some(SwapInfo {
+                used: 900,
+                total: 1000
+            })
+        );
+        assert_eq!(snapshot.page_ins_per_sec, Some(1234.5));
     }
 
     #[test]
