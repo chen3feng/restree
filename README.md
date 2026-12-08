@@ -27,6 +27,7 @@ notarization yet.
 - Memory treemap (working set / resident), CPU treemap and, on Windows, a per-process GPU
   memory treemap.
 - Device-level GPU memory in the status bar on Windows and macOS.
+- Machine-wide memory pressure, swap and page-in rate in the status bar.
 - Click to select, double-click to drill down, breadcrumb navigation.
 - Hover highlighting and tooltips with name, PID, PPID, CPU, memory and executable path.
 - Search by process name or PID; non-matches are dimmed.
@@ -106,6 +107,37 @@ use on both platforms: the `GPU Adapter Memory` counters on Windows and the IOKi
 capacity, so only the used figure is shown there; it is a machine-wide number and cannot
 be split across processes.
 
+## Memory pressure, swap and page-ins
+
+Resident memory cannot distinguish "using 30 of 32 GB" from "using 30 of 32 GB and
+thrashing the SSD". When model weights and KV cache outgrow physical RAM, every process
+can look idle while the machine stalls on storage. Three machine-wide figures in the
+status bar report that condition directly:
+
+- **Memory pressure.** macOS reports `Normal`, `Warning` or `Critical`, read from
+  `kern.memorystatus_vm_pressure_level`. That sysctl returns XNU's dispatch-note flags
+  (`0x1` / `0x2` / `0x4`), not the internal 0..3 level enum; the kernel converts one to the
+  other before exposing it. Windows has no graded level, only
+  `QueryMemoryResourceNotification`'s low-memory condition, which is reported as `Warning`
+  because it is the strongest claim the OS makes there.
+- **Swap.** macOS reports the swap file from `vm.swapusage`. Windows reports commit charge
+  beyond physical RAM. The two answer the same question — how much has been pushed out of
+  RAM — but they are not the same quantity. A machine with no swap reports no swap line.
+- **Page-ins per second**, the rate at which pages are read back from storage, which is the
+  direct cause of the stall. macOS exposes only a lifetime counter
+  (`host_statistics64(HOST_VM_INFO64).pageins`); the rate is its change over the *real*
+  elapsed interval between samples, not the nominal refresh interval. Windows has a PDH
+  rate counter, `\Memory\Pages Input/sec`. The first sample reports `n/a` because there is
+  nothing to measure against.
+
+There is no per-process swap or pagefile figure on macOS through any public API:
+`rusage_info` carries no swap counter and `footprint --swapped` requires root. Windows does
+report one, but it is the value `sysinfo` already returns as virtual memory
+(`PROCESS_MEMORY_COUNTERS_EX.PrivateUsage`, Task Manager's "Commit size"), so the details
+panel labels that row `Commit (pagefile)` on Windows and `Virtual` on macOS rather than
+showing the same number twice under two names. The resident-memory treemap metric is
+unchanged; pressure and swap are additional signals, not a replacement.
+
 ## Overhead
 
 Measured on Windows 10 with the release build, a 1 s refresh interval, 286 processes and
@@ -127,6 +159,8 @@ sharing it may also receive the signal. *Force kill* uses `TerminateProcess` sem
 Other MVP limitations:
 
 - Thread and handle counts are not available (`sysinfo` does not expose them portably).
+- Per-process swap is Windows-only (shown as `Commit (pagefile)`); macOS has no public
+  per-process swap or pagefile figure.
 - Per-process GPU memory is Windows-only; macOS shows only the device-level used figure.
   GPU memory of processes owned by other users or of protected processes may be missing on
   Windows.
