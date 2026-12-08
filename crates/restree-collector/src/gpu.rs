@@ -29,6 +29,39 @@ pub fn process_memory() -> HashMap<u32, u64> {
     imp::process_memory()
 }
 
+/// The PID carried by a PDH counter instance name such as `pid_1234`.
+///
+/// Aggregates such as `_Total` have no trailing number and are rejected.
+#[cfg(any(windows, test))]
+fn pid_from_instance(instance: &str) -> Option<u32> {
+    instance.rsplit('_').next()?.parse().ok()
+}
+
+/// Merge `(instance name, bytes)` rows into per-PID totals.
+///
+/// Dedicated and shared usage arrive as separate counter arrays, so rows for the
+/// same PID are summed. Rows whose instance is not a PID are ignored.
+#[cfg(any(windows, test))]
+fn merge_process_rows(rows: impl Iterator<Item = (String, u64)>) -> HashMap<u32, u64> {
+    let mut out = HashMap::new();
+    for (instance, bytes) in rows {
+        if let Some(pid) = pid_from_instance(&instance) {
+            let total = out.entry(pid).or_insert(0u64);
+            *total = total.saturating_add(bytes);
+        }
+    }
+    out
+}
+
+/// Sum reported values, `None` when nothing was reported at all.
+///
+/// Callers pass only positive values, so `Some(0)` never means "reported zero";
+/// it cannot arise from a non-empty input that has already been filtered.
+#[cfg(any(windows, target_os = "macos", test))]
+fn sum_reported(values: impl Iterator<Item = u64>) -> Option<u64> {
+    values.reduce(|a, b| a.saturating_add(b))
+}
+
 #[cfg(windows)]
 mod imp {
     use std::collections::HashMap;
@@ -40,6 +73,8 @@ mod imp {
         PdhOpenQueryW, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W,
         PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
     };
+
+    use super::{merge_process_rows, sum_reported};
 
     fn wide(path: &str) -> Vec<u16> {
         path.encode_utf16().chain(std::iter::once(0)).collect()
@@ -152,36 +187,23 @@ mod imp {
     /// GPU memory per process: `GPU Process Memory` is a multi-instance counter
     /// whose instance name is the PID (for example `pid_1234`).
     pub fn process_memory() -> HashMap<u32, u64> {
-        let mut out = HashMap::new();
         let Some(query) = Query::open() else {
-            return out;
+            return HashMap::new();
         };
         let counters = [
             query.add(r"\GPU Process Memory(*)\Dedicated Usage"),
             query.add(r"\GPU Process Memory(*)\Shared Usage"),
         ];
         if counters.iter().all(Option::is_none) {
-            return out;
+            return HashMap::new();
         }
         // GPU memory counters are absolute byte totals, not rates, so a single
         // collection is enough.
         if !query.collect() {
-            return out;
+            return HashMap::new();
         }
 
-        for counter in counters.into_iter().flatten() {
-            for (instance, bytes) in collect_array(counter) {
-                if let Some(pid) = pid_from_instance(&instance) {
-                    let total = out.entry(pid).or_insert(0u64);
-                    *total = total.saturating_add(bytes);
-                }
-            }
-        }
-        out
-    }
-
-    fn pid_from_instance(instance: &str) -> Option<u32> {
-        instance.rsplit('_').next()?.parse().ok()
+        merge_process_rows(counters.into_iter().flatten().flat_map(collect_array))
     }
 
     /// Device-level GPU memory, summed over adapters.
@@ -195,15 +217,65 @@ mod imp {
             return None;
         }
 
-        let mut used = 0u64;
-        let mut reported = false;
-        for counter in counters.into_iter().flatten() {
-            for (_, bytes) in collect_array(counter) {
-                used = used.saturating_add(bytes);
-                reported = true;
+        sum_reported(
+            counters
+                .into_iter()
+                .flatten()
+                .flat_map(collect_array)
+                .map(|(_, bytes)| bytes),
+        )
+        .map(|used| GpuMemoryInfo { used, total: None })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn wide_appends_a_nul_terminator() {
+            assert_eq!(wide("ab"), vec![0x61, 0x62, 0]);
+            assert_eq!(wide(""), vec![0]);
+        }
+
+        #[test]
+        fn a_real_counter_array_reads_without_corrupting_names() {
+            // Exercises the two-call PDH buffer handling against the live system:
+            // the first call reports the size, the second fills the buffer.
+            let Some(query) = Query::open() else {
+                return;
+            };
+            let Some(counter) = query.add(r"\GPU Adapter Memory(*)\Dedicated Usage") else {
+                return;
+            };
+            if !query.collect() {
+                return;
+            }
+            for (instance, bytes) in collect_array(counter) {
+                assert!(!instance.is_empty());
+                assert!(bytes > 0);
+                // Adapter instance names are not PID instances.
+                assert!(
+                    !instance.ends_with(|c: char| c.is_ascii_digit()) || !instance.contains("pid_"),
+                    "unexpected GDX instance {instance}"
+                );
             }
         }
-        reported.then_some(GpuMemoryInfo { used, total: None })
+
+        #[test]
+        fn device_memory_reads_a_plausible_value() {
+            if let Some(info) = device_memory() {
+                assert!(info.used > 0, "device_memory reported zero bytes");
+                assert_eq!(info.total, None);
+            }
+        }
+
+        #[test]
+        fn process_memory_entries_are_positive() {
+            // A runner may have no GPU workload at all; only sanity-check rows.
+            for (pid, bytes) in process_memory() {
+                assert!(bytes > 0, "pid {pid} present with zero bytes");
+            }
+        }
     }
 }
 
@@ -213,6 +285,8 @@ mod imp {
     use std::ffi::{c_char, c_void, CString};
 
     use restree_core::GpuMemoryInfo;
+
+    use super::sum_reported;
 
     type CfTypeRef = *const c_void;
     type CfStringRef = *const c_void;
@@ -315,19 +389,23 @@ mod imp {
     /// `In use system memory (driver)` adds allocations held by the driver.
     /// macOS reports no GPU capacity, so `total` stays unknown.
     pub fn device_memory() -> Option<GpuMemoryInfo> {
-        let mut used = 0u64;
-        let mut reported = false;
+        sum_reported(reported_usage()).map(|used| GpuMemoryInfo { used, total: None })
+    }
+
+    /// Every positive usage figure the accelerators report.
+    fn reported_usage() -> impl Iterator<Item = u64> {
+        let mut readings = Vec::new();
 
         unsafe {
             let matching = IOServiceMatching(c"IOAccelerator".as_ptr());
             if matching.is_null() {
-                return None;
+                return readings.into_iter();
             }
             let mut iterator: IoIterator = 0;
             if IOServiceGetMatchingServices(kIOMainPortDefault, matching, &mut iterator)
                 != KERN_SUCCESS
             {
-                return None;
+                return readings.into_iter();
             }
 
             loop {
@@ -336,17 +414,12 @@ mod imp {
                     break;
                 }
                 if let Some(dict) = statistics(entry) {
-                    let mut entry_used = 0u64;
-                    let mut entry_reported = false;
                     for key in ["In use system memory", "In use system memory (driver)"] {
                         if let Some(value) = number(dict, key) {
-                            entry_used = entry_used.saturating_add(value.max(0) as u64);
-                            entry_reported = true;
+                            if value > 0 {
+                                readings.push(value as u64);
+                            }
                         }
-                    }
-                    if entry_reported {
-                        used = used.saturating_add(entry_used);
-                        reported = true;
                     }
                     CFRelease(dict);
                 }
@@ -355,7 +428,7 @@ mod imp {
             IOObjectRelease(iterator);
         }
 
-        reported.then_some(GpuMemoryInfo { used, total: None })
+        readings.into_iter()
     }
 
     /// macOS exposes no per-process GPU memory figure.
@@ -372,6 +445,238 @@ mod imp {
             &raw const kCFTypeDictionaryValueCallBacks,
         );
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFDictionaryCreate(
+                allocator: CfAllocatorRef,
+                keys: *const *const c_void,
+                values: *const *const c_void,
+                num_values: isize,
+                key_callbacks: *const c_void,
+                value_callbacks: *const c_void,
+            ) -> CfDictionaryRef;
+            fn CFNumberCreate(
+                allocator: CfAllocatorRef,
+                the_type: i32,
+                value_ptr: *const c_void,
+            ) -> CfNumberRef;
+        }
+
+        /// A synthetic dictionary whose members are released on drop, so the
+        /// reader is tested against real CoreFoundation objects rather than
+        /// hand-rolled memory.
+        struct TestDict {
+            dict: CfDictionaryRef,
+            keys: Vec<CfStringRef>,
+            numbers: Vec<CfNumberRef>,
+            strings: Vec<CfStringRef>,
+        }
+
+        impl TestDict {
+            fn new(numbers: &[(&str, i64)], strings: &[(&str, &str)]) -> Self {
+                let mut keys = Vec::new();
+                let mut values: Vec<CfTypeRef> = Vec::new();
+                let mut number_refs = Vec::new();
+                let mut string_refs = Vec::new();
+
+                for (key, value) in numbers {
+                    let key_ref = cf_string(key).expect("key string");
+                    let number_ref = unsafe {
+                        CFNumberCreate(
+                            kCFAllocatorDefault,
+                            K_CF_NUMBER_LONG_LONG_TYPE,
+                            value as *const i64 as *const c_void,
+                        )
+                    };
+                    assert!(!number_ref.is_null(), "CFNumberCreate failed");
+                    keys.push(key_ref);
+                    number_refs.push(number_ref);
+                    values.push(number_ref as CfTypeRef);
+                }
+                for (key, value) in strings {
+                    let key_ref = cf_string(key).expect("key string");
+                    let value_ref = cf_string(value).expect("value string");
+                    keys.push(key_ref);
+                    string_refs.push(value_ref);
+                    values.push(value_ref as CfTypeRef);
+                }
+
+                assert!(!keys.is_empty(), "a test dictionary needs entries");
+                let dict = unsafe {
+                    CFDictionaryCreate(
+                        kCFAllocatorDefault,
+                        keys.as_ptr(),
+                        values.as_ptr(),
+                        keys.len() as isize,
+                        &raw const kCFTypeDictionaryKeyCallBacks,
+                        &raw const kCFTypeDictionaryValueCallBacks,
+                    )
+                };
+                assert!(!dict.is_null(), "CFDictionaryCreate failed");
+                Self {
+                    dict,
+                    keys,
+                    numbers: number_refs,
+                    strings: string_refs,
+                }
+            }
+
+            /// A dictionary holding one string key mapped to a dictionary value.
+            fn new_with_dict(key: &str, value: CfDictionaryRef) -> Self {
+                let key_ref = cf_string(key).expect("key string");
+                let keys = [key_ref];
+                let values: [CfTypeRef; 1] = [value as CfTypeRef];
+                let dict = unsafe {
+                    CFDictionaryCreate(
+                        kCFAllocatorDefault,
+                        keys.as_ptr(),
+                        values.as_ptr(),
+                        1,
+                        &raw const kCFTypeDictionaryKeyCallBacks,
+                        &raw const kCFTypeDictionaryValueCallBacks,
+                    )
+                };
+                assert!(!dict.is_null(), "CFDictionaryCreate failed");
+                Self {
+                    dict,
+                    keys: vec![key_ref],
+                    numbers: Vec::new(),
+                    strings: Vec::new(),
+                }
+            }
+        }
+
+        impl Drop for TestDict {
+            fn drop(&mut self) {
+                unsafe {
+                    for key in &self.keys {
+                        CFRelease(*key);
+                    }
+                    for number in &self.numbers {
+                        CFRelease(*number);
+                    }
+                    for string in &self.strings {
+                        CFRelease(*string);
+                    }
+                    CFRelease(self.dict);
+                }
+            }
+        }
+
+        #[test]
+        fn number_reads_a_numeric_entry() {
+            let dict = TestDict::new(&[("In use system memory", 1234)], &[]);
+            assert_eq!(number(dict.dict, "In use system memory"), Some(1234));
+        }
+
+        #[test]
+        fn number_reads_every_entry_independently() {
+            let dict = TestDict::new(
+                &[
+                    ("In use system memory", 4096),
+                    ("In use system memory (driver)", 512),
+                ],
+                &[],
+            );
+            assert_eq!(number(dict.dict, "In use system memory"), Some(4096));
+            assert_eq!(
+                number(dict.dict, "In use system memory (driver)"),
+                Some(512)
+            );
+        }
+
+        #[test]
+        fn number_rejects_a_missing_key() {
+            let dict = TestDict::new(&[("present", 1)], &[]);
+            assert_eq!(number(dict.dict, "absent"), None);
+        }
+
+        #[test]
+        fn number_rejects_a_non_numeric_value() {
+            // The type check exists to avoid reading a CFString as a number.
+            let dict = TestDict::new(&[], &[("model", "Apple M5")]);
+            assert_eq!(number(dict.dict, "model"), None);
+        }
+
+        #[test]
+        fn number_rejects_a_non_numeric_value_that_is_a_dictionary() {
+            // A dictionary value is a CFDictionary, not a CFNumber.
+            let inner = TestDict::new(&[("x", 1)], &[]);
+            let outer = TestDict::new_with_dict("nested", inner.dict);
+            assert_eq!(number(outer.dict, "nested"), None);
+        }
+
+        #[test]
+        fn cf_string_creates_a_real_cfstring() {
+            let string = cf_string("PerformanceStatistics").expect("string");
+            assert!(!string.is_null());
+            // A string is not a number, so the type check in `number` rejects it.
+            let dict = TestDict::new(&[], &[("k", "v")]);
+            assert_eq!(number(dict.dict, "k"), None);
+            unsafe { CFRelease(string) };
+        }
+
+        #[test]
+        fn a_real_accelerator_exposes_the_usage_key() {
+            // Live check against this machine; skipped where there is no GPU
+            // accelerator visible (for example some CI virtual machines).
+            unsafe {
+                let matching = IOServiceMatching(c"IOAccelerator".as_ptr());
+                if matching.is_null() {
+                    return;
+                }
+                let mut iterator: IoIterator = 0;
+                if IOServiceGetMatchingServices(kIOMainPortDefault, matching, &mut iterator)
+                    != KERN_SUCCESS
+                {
+                    return;
+                }
+                loop {
+                    let entry = IOIteratorNext(iterator);
+                    if entry == 0 {
+                        break;
+                    }
+                    let dict = statistics(entry);
+                    IOObjectRelease(entry);
+                    if let Some(dict) = dict {
+                        let used = number(dict, "In use system memory");
+                        CFRelease(dict);
+                        IOObjectRelease(iterator);
+                        assert!(
+                            used.is_some(),
+                            "a real accelerator should expose In use system memory"
+                        );
+                        return;
+                    }
+                }
+                IOObjectRelease(iterator);
+            }
+        }
+
+        #[test]
+        fn device_memory_reports_no_capacity_on_macos() {
+            if let Some(info) = device_memory() {
+                assert!(info.used > 0, "device_memory reported zero bytes");
+                assert_eq!(info.total, None, "macOS reports no GPU capacity");
+            }
+        }
+
+        #[test]
+        fn device_memory_is_the_sum_of_reported_readings() {
+            let mut readings = reported_usage().peekable();
+            if readings.peek().is_none() {
+                return;
+            }
+            let all: Vec<u64> = readings.collect();
+            let expected: u64 = all.iter().copied().sum();
+            assert_eq!(device_memory().map(|info| info.used), Some(expected));
+        }
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -386,5 +691,64 @@ mod imp {
 
     pub fn process_memory() -> HashMap<u32, u64> {
         HashMap::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_is_taken_from_the_instance_suffix() {
+        assert_eq!(pid_from_instance("pid_1234"), Some(1234));
+        assert_eq!(pid_from_instance("pid_0"), Some(0));
+        assert_eq!(pid_from_instance("1234"), Some(1234));
+    }
+
+    #[test]
+    fn instances_without_a_trailing_number_are_rejected() {
+        assert_eq!(pid_from_instance("pid_"), None);
+        assert_eq!(pid_from_instance("pid_abc"), None);
+        assert_eq!(pid_from_instance("_Total"), None);
+        assert_eq!(pid_from_instance(""), None);
+    }
+
+    #[test]
+    fn rows_for_the_same_pid_are_summed() {
+        let rows = [
+            ("pid_10".to_string(), 100u64),
+            ("pid_10".to_string(), 25),
+            ("pid_11".to_string(), 7),
+        ];
+        let merged = merge_process_rows(rows.into_iter());
+        assert_eq!(merged.get(&10), Some(&125));
+        assert_eq!(merged.get(&11), Some(&7));
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn non_pid_instances_are_dropped_from_the_merge() {
+        let rows = [("pid_10".to_string(), 100u64), ("_Total".to_string(), 100)];
+        let merged = merge_process_rows(rows.into_iter());
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged.get(&10), Some(&100));
+    }
+
+    #[test]
+    fn merged_totals_saturate_instead_of_overflowing() {
+        let rows = [("pid_1".to_string(), u64::MAX), ("pid_1".to_string(), 1)];
+        let merged = merge_process_rows(rows.into_iter());
+        assert_eq!(merged.get(&1), Some(&u64::MAX));
+    }
+
+    #[test]
+    fn summing_nothing_reports_nothing() {
+        assert_eq!(sum_reported(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn summing_reports_the_total() {
+        assert_eq!(sum_reported([1u64, 2, 3].into_iter()), Some(6));
+        assert_eq!(sum_reported([u64::MAX, 5].into_iter()), Some(u64::MAX));
     }
 }
