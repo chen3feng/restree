@@ -16,8 +16,9 @@ Both views support resident memory and CPU, with per-core and normalized CPU mod
 ## Status
 
 Version 0.1 (MVP). Windows 10/11 is verified locally; macOS is built and tested in GitHub
-Actions on `macos-latest`. Portable binaries only: there is no installer, code signing or
-notarization yet.
+Actions on `macos-latest`. Releases are portable: a single `restree.exe` on Windows and an
+unsigned `ResTree.app` bundle on macOS. There is no installer, code signing or notarization
+yet.
 
 ## Features
 
@@ -53,7 +54,9 @@ cargo fmt --all -- --check
 ```
 
 The release binary is written to `target/release/restree` (`restree.exe` on Windows). It is
-portable: copy it and run it; there are no runtime data files next to it.
+portable: copy it and run it; there are no runtime data files next to it. The Windows build
+embeds the icon from `docs/logo/restree.ico`; the macOS release job assembles an unsigned
+`ResTree.app` bundle using `docs/logo/restree.icns` and `packaging/macos/Info.plist`.
 
 ## Usage
 

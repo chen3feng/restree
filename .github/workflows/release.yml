@@ -49,7 +49,16 @@ jobs:
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: tar -czf "$ASSET" -C "target/${{ matrix.target }}/release" restree
+        run: |
+          APP="ResTree.app"
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/restree" "$APP/Contents/MacOS/restree"
+          chmod +x "$APP/Contents/MacOS/restree"
+          cp "docs/logo/restree.icns" "$APP/Contents/Resources/AppIcon.icns"
+          sed "s/@VERSION@/$VERSION/g" "packaging/macos/Info.plist" > "$APP/Contents/Info.plist"
+          plutil -lint "$APP/Contents/Info.plist"
+          tar -czf "$ASSET" "$APP"
 
       - uses: actions/upload-artifact@v4
         with:
