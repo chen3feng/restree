@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Stable process identity.
 ///
@@ -47,7 +47,13 @@ pub struct ProcessSample {
     pub cpu_per_core: f32,
     /// Resident / working-set bytes.
     pub memory_resident: u64,
-    /// Virtual address space bytes.
+    /// `sysinfo`'s virtual memory figure. Its meaning differs by platform:
+    /// macOS reports the task's virtual address size, Windows reports
+    /// `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage`, which Microsoft documents as
+    /// the process's pagefile / commit charge (Task Manager's "Commit size").
+    /// Windows has no virtual-address-space figure through this API, and macOS
+    /// has no per-process pagefile figure, so the two platforms answer
+    /// different questions with one field. [`memory_virtual_label`] names it.
     pub memory_virtual: u64,
     /// Bytes of GPU memory the process has allocated.
     ///
@@ -71,6 +77,64 @@ impl ProcessSample {
     }
 }
 
+/// Label for [`ProcessSample::memory_virtual`], because the two platforms
+/// report different quantities in that field.
+pub fn memory_virtual_label() -> &'static str {
+    if cfg!(windows) {
+        "Commit (pagefile)"
+    } else {
+        "Virtual"
+    }
+}
+
+/// Machine-wide memory pressure, as the operating system reports it.
+///
+/// Both platforms do not grade pressure the same way: macOS reports normal,
+/// warning and critical; Windows exposes only a boolean low-memory condition,
+/// which is reported as [`MemoryPressure::Warning`] here because that is the
+/// strength of the claim the OS actually makes. `Critical` is macOS-only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MemoryPressure {
+    Normal,
+    Warning,
+    Critical,
+}
+
+impl MemoryPressure {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Warning => "Warning",
+            Self::Critical => "Critical",
+        }
+    }
+}
+
+/// Swap in use on the machine.
+///
+/// The platforms do not mean the same thing: macOS reports the swap file
+/// (`vm.swapusage`), Windows reports commit charge beyond physical RAM
+/// (`CommitTotal - PhysicalTotal`). Both answer "how much has been pushed out
+/// of RAM", which is what the status bar is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwapInfo {
+    pub used: u64,
+    pub total: u64,
+}
+
+impl SwapInfo {
+    /// Build from raw OS figures, or `None` when no swap is configured.
+    ///
+    /// `used` is clamped to `total`: the two figures are read in separate
+    /// syscalls, so a resize between them can otherwise produce `used > total`.
+    pub fn new(used: u64, total: u64) -> Option<Self> {
+        (total > 0).then(|| Self {
+            used: used.min(total),
+            total,
+        })
+    }
+}
+
 /// Device-level GPU memory, when the platform exposes it.
 ///
 /// This is a machine-wide figure and is never split across processes; the
@@ -91,6 +155,16 @@ pub struct ProcessSnapshot {
     pub total_memory: u64,
     /// Device-level GPU memory, `None` where the platform does not report it.
     pub gpu_memory: Option<GpuMemoryInfo>,
+    /// Current memory pressure, `None` where the platform reports nothing.
+    pub memory_pressure: Option<MemoryPressure>,
+    /// Swap in use, `None` when there is no swap space or the platform does
+    /// not report it (a machine with swap disabled is not "0 of 0").
+    pub swap: Option<SwapInfo>,
+    /// Page-ins per second since the previous sample.
+    ///
+    /// The first sample has no previous one to measure against and reports
+    /// `None` rather than a fabricated rate.
+    pub page_ins_per_sec: Option<f64>,
     pub processes: Vec<ProcessSample>,
 }
 
@@ -130,6 +204,23 @@ impl ProcessSnapshot {
     }
 }
 
+/// Page-in rate from two cumulative counters and the elapsed interval.
+///
+/// `None` when either counter is missing, when the interval is not positive,
+/// or when the counter went backwards (a counter reset must not be reported as
+/// a huge negative rate). macOS exposes page-ins only as a lifetime count, so
+/// the difference over real elapsed time is the only honest way to get a rate
+/// there; Windows computes the rate itself and does not call this.
+pub fn page_in_rate(previous: Option<u64>, current: Option<u64>, elapsed: Duration) -> Option<f64> {
+    let (previous, current) = (previous?, current?);
+    let seconds = elapsed.as_secs_f64();
+    if seconds <= 0.0 || !seconds.is_finite() {
+        return None;
+    }
+    let delta = current.checked_sub(previous)?;
+    Some(delta as f64 / seconds)
+}
+
 /// Test helper: build a sample with a deterministic start time.
 #[cfg(test)]
 pub fn sample(
@@ -166,6 +257,12 @@ pub fn snapshot(processes: Vec<ProcessSample>) -> ProcessSnapshot {
             used: 1024,
             total: Some(2048),
         }),
+        memory_pressure: Some(MemoryPressure::Normal),
+        swap: Some(SwapInfo {
+            used: 512,
+            total: 4096,
+        }),
+        page_ins_per_sec: Some(12.5),
         processes,
     }
 }
@@ -219,5 +316,65 @@ mod tests {
         a.memory_gpu = None;
         assert_eq!(snapshot(vec![a]).total_memory_gpu(), None);
         assert_eq!(snapshot(Vec::new()).total_memory_gpu(), None);
+    }
+
+    #[test]
+    fn page_in_rate_divides_by_real_elapsed_time() {
+        // Known answer: 400 page-ins over 2 s is 200/s.
+        assert_eq!(
+            page_in_rate(Some(1_000), Some(1_400), Duration::from_secs(2)),
+            Some(200.0)
+        );
+        // Sub-second intervals are honoured, not rounded to whole seconds.
+        assert_eq!(
+            page_in_rate(Some(0), Some(250), Duration::from_millis(500)),
+            Some(500.0)
+        );
+        assert_eq!(
+            page_in_rate(Some(7), Some(7), Duration::from_secs(1)),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn page_in_rate_refuses_what_it_cannot_measure() {
+        let one_second = Duration::from_secs(1);
+        assert_eq!(page_in_rate(None, Some(10), one_second), None);
+        assert_eq!(page_in_rate(Some(10), None, one_second), None);
+        assert_eq!(
+            page_in_rate(Some(10), Some(20), Duration::ZERO),
+            None,
+            "a zero interval must not divide by zero"
+        );
+        assert_eq!(
+            page_in_rate(Some(100), Some(50), one_second),
+            None,
+            "a counter reset is not a negative rate"
+        );
+    }
+
+    #[test]
+    fn swap_used_is_clamped_to_total() {
+        // The two figures come from separate reads; a resize between them must
+        // not produce a nonsensical used > total.
+        assert_eq!(
+            SwapInfo::new(900, 800),
+            Some(SwapInfo {
+                used: 800,
+                total: 800
+            })
+        );
+        assert_eq!(
+            SwapInfo::new(100, 4096),
+            Some(SwapInfo {
+                used: 100,
+                total: 4096
+            })
+        );
+    }
+
+    #[test]
+    fn a_machine_without_swap_reports_nothing() {
+        assert_eq!(SwapInfo::new(0, 0), None);
     }
 }
