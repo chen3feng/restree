@@ -29,12 +29,21 @@ pub fn process_memory() -> HashMap<u32, u64> {
     imp::process_memory()
 }
 
-/// The PID carried by a PDH counter instance name such as `pid_1234`.
+/// The PID carried by a PDH counter instance name.
 ///
-/// Aggregates such as `_Total` have no trailing number and are rejected.
+/// Real GPU counter instances carry the adapter identity after the PID, for
+/// example `pid_25908_luid_0x00000000_0x0000adae_phys_0`, so the PID is the
+/// second segment, not the last one. Plain numeric names are accepted too;
+/// aggregates such as `_Total` are rejected.
 #[cfg(any(windows, test))]
 fn pid_from_instance(instance: &str) -> Option<u32> {
-    instance.rsplit('_').next()?.parse().ok()
+    let mut parts = instance.split('_');
+    let first = parts.next()?;
+    if first == "pid" {
+        parts.next()?.parse().ok()
+    } else {
+        first.parse().ok()
+    }
 }
 
 /// Merge `(instance name, bytes)` rows into per-PID totals.
@@ -275,6 +284,13 @@ mod imp {
             for (pid, bytes) in process_memory() {
                 assert!(bytes > 0, "pid {pid} present with zero bytes");
             }
+        }
+
+        #[test]
+        fn process_memory_never_lands_on_pid_zero() {
+            // The System Idle Process cannot own a GPU allocation. Reading the
+            // last segment of `pid_<n>_luid_..._phys_0` put every row on PID 0.
+            assert!(!process_memory().contains_key(&0));
         }
     }
 }
@@ -699,10 +715,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pid_is_taken_from_the_instance_suffix() {
+    fn pid_is_taken_from_the_instance_name() {
         assert_eq!(pid_from_instance("pid_1234"), Some(1234));
         assert_eq!(pid_from_instance("pid_0"), Some(0));
         assert_eq!(pid_from_instance("1234"), Some(1234));
+    }
+
+    #[test]
+    fn pid_is_taken_from_a_full_gpu_instance_name() {
+        // The live counter appends the adapter identity after the PID; taking
+        // the last segment would read the `phys` index instead.
+        assert_eq!(
+            pid_from_instance("pid_25908_luid_0x00000000_0x0000adae_phys_0"),
+            Some(25908)
+        );
+        assert_eq!(
+            pid_from_instance("pid_1234_luid_0x00000000_0x0000adae_phys_1"),
+            Some(1234)
+        );
     }
 
     #[test]
