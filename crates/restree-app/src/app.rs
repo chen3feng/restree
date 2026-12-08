@@ -9,7 +9,8 @@ use restree_core::format::{format_bytes, format_percent};
 use restree_core::node::{base_key, NodeKind, ProcessInfo, ResourceNode};
 use restree_core::treemap::{self, LayoutMode, Rect, TreemapLayout};
 use restree_core::{
-    build_application_model, build_process_tree, ProcessId, ProcessSnapshot, ResourceMetric,
+    build_application_model, build_process_tree, GpuMemoryInfo, ProcessId, ProcessSnapshot,
+    ResourceMetric,
 };
 use serde::{Deserialize, Serialize};
 
@@ -142,6 +143,7 @@ impl ResTreeApp {
         let metric = persisted
             .as_ref()
             .and_then(|p| ResourceMetric::from_u8(p.metric))
+            .filter(|metric| metric.is_available())
             .unwrap_or(ResourceMetric::MemoryResident);
         let dark = persisted.as_ref().map(|p| p.dark).unwrap_or(true);
         let interval_ms = persisted
@@ -236,13 +238,35 @@ impl ResTreeApp {
                 }
 
                 ui.separator();
-                egui::ComboBox::from_id_salt("metric_selector")
+                let selector = egui::ComboBox::from_id_salt("metric_selector")
                     .selected_text(self.metric.short_name())
                     .show_ui(ui, |ui| {
                         for metric in ResourceMetric::ALL {
-                            ui.selectable_value(&mut self.metric, metric, metric.short_name());
+                            let available = metric.is_available();
+                            let response = ui.add_enabled(
+                                available,
+                                egui::Button::selectable(
+                                    self.metric == metric,
+                                    metric.short_name(),
+                                ),
+                            );
+                            if response.clicked() {
+                                self.metric = metric;
+                            }
+                            if !available {
+                                response.on_hover_text(
+                                    metric
+                                        .unavailability_hint()
+                                        .unwrap_or("not available on this platform"),
+                                );
+                            }
                         }
                     });
+                // A disabled combo box item cannot show a tooltip, so explain the
+                // unavailable GPU metric on the selector itself as well.
+                if let Some(hint) = ResourceMetric::MemoryGpu.unavailability_hint() {
+                    selector.response.on_hover_text(hint);
+                }
 
                 ui.separator();
                 ui.label("Search");
@@ -352,6 +376,10 @@ impl ResTreeApp {
                     ));
                     ui.separator();
                     ui.label(format!("{} logical CPUs", snapshot.logical_cpus));
+                    if let Some(gpu) = snapshot.gpu_memory {
+                        ui.separator();
+                        ui.label(device_gpu_label(gpu));
+                    }
                 } else {
                     ui.label("Waiting for the first sample...");
                 }
@@ -442,6 +470,14 @@ impl ResTreeApp {
                     );
                     detail_row(ui, "Resident", format_bytes(process.memory_resident));
                     detail_row(ui, "Virtual", format_bytes(process.memory_virtual));
+                    detail_row(
+                        ui,
+                        "GPU memory",
+                        process
+                            .memory_gpu
+                            .map(format_bytes)
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    );
                     detail_row(
                         ui,
                         "Threads",
@@ -657,6 +693,9 @@ impl ResTreeApp {
                                             "Virtual {}",
                                             format_bytes(process.memory_virtual)
                                         ));
+                                        if let Some(gpu) = process.memory_gpu {
+                                            ui.label(format!("GPU {}", format_bytes(gpu)));
+                                        }
                                         if let Some(path) = &process.exe_path {
                                             ui.label(
                                                 egui::RichText::new(path.as_str()).monospace(),
@@ -960,6 +999,7 @@ impl ResTreeApp {
                 ui.label(ResourceMetric::MemoryResident.description());
                 ui.label(ResourceMetric::CpuPerCore.description());
                 ui.label(ResourceMetric::CpuNormalized.description());
+                ui.label(ResourceMetric::MemoryGpu.description());
                 ui.separator();
                 ui.label(egui::RichText::new("Accounting").strong());
                 ui.label(
@@ -1234,6 +1274,14 @@ fn detail_row(ui: &mut egui::Ui, key: &str, value: String) {
     ui.label(key);
     ui.label(value);
     ui.end_row();
+}
+
+/// Status-bar text for device-level GPU memory.
+fn device_gpu_label(gpu: GpuMemoryInfo) -> String {
+    match gpu.total {
+        Some(total) => format!("GPU: {} / {}", format_bytes(gpu.used), format_bytes(total)),
+        None => format!("GPU: {} in use", format_bytes(gpu.used)),
+    }
 }
 
 fn format_start_time(seconds: u64) -> String {
@@ -1579,6 +1627,7 @@ mod tests {
                 cpu_normalized: 0.0,
                 memory_resident: 1,
                 memory_virtual: 1,
+                memory_gpu: Some(0),
                 thread_count: None,
                 accessible: true,
             }),
@@ -1633,5 +1682,20 @@ mod tests {
         assert_eq!(target.kind, NodeKind::Process);
         assert_eq!(target.process_ids, vec![ProcessId::new(1, 100)]);
         assert_eq!(target.subtree_ids.len(), 3);
+    }
+
+    #[test]
+    fn device_gpu_label_shows_used_only_when_capacity_is_unknown() {
+        let gpu = GpuMemoryInfo {
+            used: 1024 * 1024 * 1024,
+            total: None,
+        };
+        assert_eq!(device_gpu_label(gpu), "GPU: 1.0 GB in use");
+
+        let gpu = GpuMemoryInfo {
+            used: 512 * 1024 * 1024,
+            total: Some(2 * 1024 * 1024 * 1024),
+        };
+        assert_eq!(device_gpu_label(gpu), "GPU: 512.0 MB / 2.0 GB");
     }
 }

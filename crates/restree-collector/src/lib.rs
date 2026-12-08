@@ -4,13 +4,18 @@
 //! immutable snapshots through an `Arc<Mutex<...>>`. It has no GUI dependency;
 //! the UI passes a wake callback (usually `egui::Context::request_repaint`).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use restree_core::{ProcessId, ProcessSample, ProcessSnapshot, ProcessStatus};
+use restree_core::{GpuMemoryInfo, ProcessId, ProcessSample, ProcessSnapshot, ProcessStatus};
 use sysinfo::{Pid, ProcessStatus as SysProcessStatus, System, Users};
+
+mod gpu;
+
+pub use gpu::{device_memory, process_memory};
 
 /// Called after a new snapshot is published. Must be cheap and thread-safe.
 pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
@@ -121,7 +126,12 @@ fn run(
         }
 
         generation = generation.wrapping_add(1);
-        let snapshot = Arc::new(build_snapshot(&system, users.as_ref()));
+        let snapshot = Arc::new(build_snapshot(
+            &system,
+            users.as_ref(),
+            gpu::process_memory(),
+            gpu::device_memory(),
+        ));
 
         if let Ok(mut state) = shared.lock() {
             state.snapshot = Some(snapshot);
@@ -135,9 +145,15 @@ fn run(
     }
 }
 
-fn build_snapshot(system: &System, users: Option<&Users>) -> ProcessSnapshot {
+fn build_snapshot(
+    system: &System,
+    users: Option<&Users>,
+    gpu_per_process: HashMap<u32, u64>,
+    gpu_device: Option<GpuMemoryInfo>,
+) -> ProcessSnapshot {
     let logical_cpus = system.cpus().len().max(1);
     let total_memory = system.total_memory();
+    let has_gpu_per_process = !gpu_per_process.is_empty();
 
     let processes = system
         .processes()
@@ -163,6 +179,11 @@ fn build_snapshot(system: &System, users: Option<&Users>) -> ProcessSnapshot {
                     .map(|user| user.name().to_string())
             });
             let accessible = exe_path.is_some() || cmdline.is_some();
+            // When the platform reports GPU memory at all, a process absent from
+            // the map has no GPU allocation, which is a real zero. Where the
+            // platform reports nothing, the field stays unknown instead.
+            let memory_gpu =
+                has_gpu_per_process.then(|| gpu_per_process.get(&pid).copied().unwrap_or(0));
 
             ProcessSample {
                 id: ProcessId::new(pid, process.start_time()),
@@ -175,6 +196,7 @@ fn build_snapshot(system: &System, users: Option<&Users>) -> ProcessSnapshot {
                 cpu_per_core: process.cpu_usage(),
                 memory_resident: process.memory(),
                 memory_virtual: process.virtual_memory(),
+                memory_gpu,
                 // sysinfo does not expose a portable thread count; deferred.
                 thread_count: None,
                 accessible,
@@ -186,6 +208,7 @@ fn build_snapshot(system: &System, users: Option<&Users>) -> ProcessSnapshot {
         taken_at: SystemTime::now(),
         logical_cpus,
         total_memory,
+        gpu_memory: gpu_device,
         processes,
     }
 }
@@ -424,11 +447,57 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         system.refresh_all();
 
-        let snapshot = build_snapshot(&system, None);
+        let snapshot = build_snapshot(&system, None, HashMap::new(), None);
         assert!(!snapshot.processes.is_empty());
         assert!(snapshot.logical_cpus >= 1);
         assert!(snapshot.total_memory > 0);
         assert!(snapshot.total_memory_resident() > 0);
+    }
+
+    #[test]
+    fn gpu_memory_is_unknown_when_the_platform_reports_nothing() {
+        let mut system = System::new_all().expect("sysinfo should initialize");
+        thread::sleep(Duration::from_millis(200));
+        system.refresh_all();
+
+        let snapshot = build_snapshot(&system, None, HashMap::new(), None);
+
+        // No per-process map means "unknown", never a fabricated zero.
+        assert!(snapshot.processes.iter().all(|p| p.memory_gpu.is_none()));
+        assert_eq!(snapshot.total_memory_gpu(), None);
+        assert!(snapshot.gpu_memory.is_none());
+    }
+
+    #[test]
+    fn gpu_memory_map_is_joined_by_pid_and_filled_with_zero() {
+        let mut system = System::new_all().expect("sysinfo should initialize");
+        thread::sleep(Duration::from_millis(200));
+        system.refresh_all();
+
+        let Some((pid, _)) = system.processes().iter().next().map(|(pid, _)| (*pid, ())) else {
+            return;
+        };
+        let pid = pid.as_u32();
+        let mut map = HashMap::new();
+        map.insert(pid, 7 * 1024 * 1024);
+
+        let device = GpuMemoryInfo {
+            used: 100,
+            total: None,
+        };
+        let snapshot = build_snapshot(&system, None, map, Some(device));
+
+        let sampled = snapshot.by_pid(pid).expect("sampled pid should be present");
+        assert_eq!(sampled.memory_gpu, Some(7 * 1024 * 1024));
+        assert_eq!(sampled.memory_gpu, Some(7 * 1024 * 1024));
+        // Every other process has no GPU allocation: zero, not unknown.
+        assert!(snapshot
+            .processes
+            .iter()
+            .filter(|p| p.id.pid != pid)
+            .all(|p| p.memory_gpu == Some(0)));
+        assert_eq!(snapshot.total_memory_gpu(), Some(7 * 1024 * 1024));
+        assert_eq!(snapshot.gpu_memory, Some(device));
     }
 
     #[test]

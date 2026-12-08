@@ -119,6 +119,7 @@ pub fn process_info(process: &ProcessSample, logical_cpus: usize) -> ProcessInfo
         cpu_normalized: process.cpu_normalized(logical_cpus),
         memory_resident: process.memory_resident,
         memory_virtual: process.memory_virtual,
+        memory_gpu: process.memory_gpu,
         thread_count: process.thread_count,
         accessible: process.accessible,
     }

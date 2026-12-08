@@ -10,7 +10,7 @@ pub mod treemap;
 
 pub use aggregate::{app_identity, build_application_model, AppIdentity};
 pub use metric::ResourceMetric;
-pub use model::{ProcessId, ProcessSample, ProcessSnapshot, ProcessStatus};
+pub use model::{GpuMemoryInfo, ProcessId, ProcessSample, ProcessSnapshot, ProcessStatus};
 pub use node::{NodeKind, ProcessInfo, ResourceNode};
 pub use tree::build_process_tree;
 pub use treemap::{layout, LayoutMode, Rect, TreemapItem, TreemapLayout};

@@ -43,6 +43,8 @@ pub struct ProcessInfo {
     pub cpu_normalized: f32,
     pub memory_resident: u64,
     pub memory_virtual: u64,
+    /// Per-process GPU memory, `None` when the platform does not expose it.
+    pub memory_gpu: Option<u64>,
     pub thread_count: Option<u32>,
     pub accessible: bool,
 }
