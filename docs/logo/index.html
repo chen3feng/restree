@@ -1,0 +1,516 @@
+<title>ResTree 标志定稿</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  /* 版式：定稿样张 —— 图标主视觉 + 形态矩阵 + 实际尺寸 + 落地文件 */
+  :root {
+    --font-display: "Space Grotesk", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-body: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --m1: #1B4FD1;
+    --m2: #2D7FF9;
+    --m3: #7CB3FF;
+    --m4: #16B8A6;
+    --m5: #FFB020;
+
+    --bg: #F2F5F9;
+    --surface: #FFFFFF;
+    --surface-2: #EAF0F7;
+    --ink: #0E1624;
+    --muted: #5B6C85;
+    --line: #D9E1EC;
+    --accent: #2D7FF9;
+    --stage: #0B111C;
+    --stage-line: #1B2739;
+    --stage-muted: #8FA2BD;
+    --light-stage: #F2F5F9;
+    --light-stage-line: #E2E8F0;
+    --shadow: 0 1px 2px rgba(14, 22, 36, .05), 0 18px 40px -24px rgba(14, 22, 36, .35);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #080D15;
+      --surface: #101824;
+      --surface-2: #16202E;
+      --ink: #E9EEF6;
+      --muted: #94A4BA;
+      --line: #223044;
+      --accent: #5C9DFF;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .5), 0 18px 40px -24px rgba(0, 0, 0, .6);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #080D15;
+    --surface: #101824;
+    --surface-2: #16202E;
+    --ink: #E9EEF6;
+    --muted: #94A4BA;
+    --line: #223044;
+    --accent: #5C9DFF;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .5), 0 18px 40px -24px rgba(0, 0, 0, .6);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+
+  .page {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding-block: 40px 80px;
+  }
+
+  .masthead-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 16px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .masthead-row span {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: .14em;
+    color: var(--muted);
+  }
+  .masthead-row .brand { color: var(--ink); }
+
+  h1 {
+    margin: 34px 0 0;
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: clamp(36px, 5.2vw, 56px);
+    line-height: 1.06;
+    letter-spacing: -.02em;
+    text-wrap: balance;
+  }
+  .lead {
+    margin: 16px 0 0;
+    max-width: 62ch;
+    font-size: 16.5px;
+    line-height: 1.75;
+    color: var(--muted);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 22px;
+  }
+  .chips span {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: .06em;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 5px 11px;
+  }
+  .chips span.chosen {
+    color: var(--ink);
+    border-color: var(--accent);
+  }
+
+  /* 主视觉 */
+  .hero {
+    display: grid;
+    grid-template-columns: 1.05fr 1fr;
+    gap: 34px;
+    align-items: center;
+    margin-top: 34px;
+  }
+  .hero-stage {
+    display: grid;
+    place-items: center;
+    aspect-ratio: 1 / 1;
+    border: 1px solid var(--stage-line);
+    border-radius: 24px;
+    background-color: var(--stage);
+    background-image:
+      radial-gradient(circle at 50% 42%, rgba(45, 127, 249, .18), transparent 62%),
+      radial-gradient(rgba(255, 255, 255, .05) 1px, transparent 1.2px);
+    background-size: 100% 100%, 20px 20px;
+  }
+  .hero-icon {
+    display: block;
+    width: 54%;
+    max-width: 300px;
+    height: auto;
+    filter: drop-shadow(0 26px 46px rgba(0, 0, 0, .45));
+  }
+  .hero-copy { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: .1em;
+    color: var(--muted);
+  }
+  .hero-copy h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(40px, 5vw, 56px);
+    font-weight: 700;
+    letter-spacing: -.02em;
+    line-height: 1;
+  }
+  .hero-copy p {
+    margin: 0;
+    max-width: 44ch;
+    font-size: 14px;
+    line-height: 1.75;
+    color: var(--muted);
+  }
+  .refine {
+    display: grid;
+    gap: 9px;
+    margin: 4px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .refine li {
+    display: flex;
+    gap: 10px;
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--muted);
+  }
+  .refine li::before {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-top: 8px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+
+  section { margin-top: 60px; }
+  section > h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 28px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    text-wrap: balance;
+  }
+  section > p {
+    margin: 10px 0 0;
+    max-width: 66ch;
+    font-size: 14px;
+    line-height: 1.7;
+    color: var(--muted);
+  }
+
+  /* 形态矩阵 */
+  .matrix {
+    display: grid;
+    grid-template-columns: 64px repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 20px;
+    align-items: stretch;
+  }
+  .matrix-head {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: .1em;
+    color: var(--muted);
+    text-align: center;
+    padding-bottom: 2px;
+  }
+  .row-label {
+    display: flex;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: .1em;
+    color: var(--muted);
+  }
+  .spec {
+    display: grid;
+    place-items: center;
+    min-height: 132px;
+    border-radius: 14px;
+  }
+  .spec.dark { background: var(--stage); border: 1px solid var(--stage-line); }
+  .spec.light { background: var(--light-stage); border: 1px solid var(--light-stage-line); }
+  .spec img { display: block; height: auto; }
+  .spec .mark { width: 62px; }
+  .spec .icon { width: 76px; }
+  .spec .mono { width: 58px; }
+
+  /* 实际尺寸 */
+  .ladder {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 24px;
+    margin-top: 14px;
+    padding: 18px 20px 14px;
+    border-radius: 16px;
+  }
+  .ladder.light { background: var(--light-stage); border: 1px solid var(--light-stage-line); }
+  .ladder.dark { background: var(--stage); border: 1px solid var(--stage-line); margin-top: 10px; }
+  .ladder-label {
+    width: 42px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: .1em;
+    align-self: center;
+  }
+  .ladder.light .ladder-label, .ladder.light figure { color: #5B6C85; }
+  .ladder.dark .ladder-label, .ladder.dark figure { color: #8FA2BD; }
+  .ladder figure {
+    margin: 0;
+    display: grid;
+    justify-items: center;
+    gap: 7px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+  }
+  .ladder img { display: block; }
+
+  /* 应用上下文 */
+  .titlebar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 430px;
+    height: 34px;
+    margin-top: 18px;
+    padding: 0 12px;
+    background: var(--stage);
+    border: 1px solid var(--stage-line);
+    border-radius: 8px;
+    color: #C9D4E4;
+    font-size: 12px;
+  }
+  .titlebar img { display: block; }
+  .titlebar .spacer { flex: 1; }
+  .titlebar .win {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: .1em;
+    color: #8FA2BD;
+  }
+  .lockups {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 34px;
+    margin-top: 24px;
+  }
+  .lockup { display: flex; align-items: center; gap: 10px; }
+  .lockup img { display: block; width: 28px; height: 28px; }
+  .lockup span {
+    font-family: var(--font-display);
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+  }
+
+  /* 文件 */
+  .files {
+    width: 100%;
+    margin-top: 16px;
+    border-collapse: collapse;
+  }
+  .files th, .files td {
+    padding: 10px 0;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  .files th {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: .1em;
+    color: var(--muted);
+  }
+  .files td:first-child { width: 250px; padding-right: 18px; }
+  .files td:last-child { color: var(--muted); }
+  .files code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--ink);
+    word-break: break-word;
+    background: none;
+    padding: 0;
+  }
+  code {
+    font-family: var(--font-mono);
+    font-size: .9em;
+    background: var(--surface-2);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+
+  .closing {
+    margin-top: 60px;
+    padding-top: 26px;
+    border-top: 1px solid var(--line);
+  }
+  .closing p {
+    margin: 10px 0 0;
+    max-width: 66ch;
+    font-size: 14px;
+    line-height: 1.75;
+    color: var(--muted);
+  }
+  a { color: var(--accent); text-underline-offset: 3px; }
+
+  @media (max-width: 860px) {
+    .hero { grid-template-columns: 1fr; gap: 24px; }
+    .hero-stage { aspect-ratio: 16 / 10; }
+    .hero-icon { width: 34%; max-width: 220px; }
+  }
+  @media (max-width: 560px) {
+    .matrix { grid-template-columns: 40px repeat(3, minmax(0, 1fr)); gap: 7px; }
+    .spec { min-height: 96px; border-radius: 12px; }
+    .spec .mark { width: 46px; }
+    .spec .icon { width: 58px; }
+    .spec .mono { width: 44px; }
+    .matrix-head { font-size: 9px; letter-spacing: .06em; }
+    .row-label { font-size: 9.5px; letter-spacing: .06em; }
+    .files td:first-child { width: 46%; }
+    .page { padding-block: 28px 56px; }
+  }
+</style>
+
+<div class="page">
+  <header class="masthead">
+    <div class="masthead-row">
+      <span class="brand">RESTREE</span>
+      <span>LOGO · FINAL · 2026.12</span>
+    </div>
+    <h1>ResTree 标志定稿</h1>
+    <p class="lead">Tiles 方向。方块集合直接来自热力图；外面加了一块深蓝圆角底，让图标在浅色和深色任务栏上都有清楚的边界。</p>
+    <div class="chips">
+      <span class="chosen">已选定 · Tiles</span>
+      <span>16px 简化稿</span>
+      <span>单色版</span>
+      <span>ICO / ICNS</span>
+    </div>
+  </header>
+
+  <section class="hero" aria-label="应用图标">
+    <div class="hero-stage">
+      <img class="hero-icon" src="restree-icon.svg" alt="ResTree 应用图标">
+    </div>
+    <div class="hero-copy">
+      <div class="eyebrow">应用图标 · ICON</div>
+      <h2>Tiles</h2>
+      <p>六个方块保持原来的咬合关系：大块蓝、右上琥珀、右侧青，下面一条浅蓝细条。容器用深蓝渐变，压住所有颜色，也把图标和桌面分开。</p>
+      <ul class="refine">
+        <li>16px 单独绘制：5 块、1px 间隙，去掉细条，避免糊成一团。</li>
+        <li>24px 沿用 16px 稿；32px 起用完整六块。</li>
+        <li>单色版保留全部间隙，压成纯色剪影。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section aria-labelledby="forms">
+    <h2 id="forms">三种形态</h2>
+    <p>标志本身用于标题栏和字标，应用图标带容器，单色版用于印章、单色印刷和受限环境。</p>
+    <div class="matrix">
+      <div></div>
+      <div class="matrix-head">标志 MARK</div>
+      <div class="matrix-head">应用图标 ICON</div>
+      <div class="matrix-head">单色 MONO</div>
+
+      <div class="row-label">深底</div>
+      <div class="spec dark"><img class="mark" src="restree-mark.svg" alt="标志，深色底"></div>
+      <div class="spec dark"><img class="icon" src="restree-icon.svg" alt="应用图标，深色底"></div>
+      <div class="spec dark"><img class="mono" src="png/mark-mono-dark-256.png" alt="单色标志，白色"></div>
+
+      <div class="row-label">浅底</div>
+      <div class="spec light"><img class="mark" src="restree-mark.svg" alt="标志，浅色底"></div>
+      <div class="spec light"><img class="icon" src="restree-icon.svg" alt="应用图标，浅色底"></div>
+      <div class="spec light"><img class="mono" src="png/mark-mono-light-256.png" alt="单色标志，深色"></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="sizes">
+    <h2 id="sizes">实际尺寸</h2>
+    <p>按实际像素显示，没有放大。16px 和 24px 用的是单独绘制的简化稿，32px 起是完整六块。</p>
+    <div class="ladder light">
+      <span class="ladder-label">浅底</span>
+      <figure><img src="png/icon-16.png" width="16" height="16" alt="16px 图标"><figcaption>16</figcaption></figure>
+      <figure><img src="png/icon-24.png" width="24" height="24" alt="24px 图标"><figcaption>24</figcaption></figure>
+      <figure><img src="png/icon-32.png" width="32" height="32" alt="32px 图标"><figcaption>32</figcaption></figure>
+      <figure><img src="png/icon-48.png" width="48" height="48" alt="48px 图标"><figcaption>48</figcaption></figure>
+      <figure><img src="png/icon-64.png" width="64" height="64" alt="64px 图标"><figcaption>64</figcaption></figure>
+      <figure><img src="png/icon-128.png" width="128" height="128" alt="128px 图标"><figcaption>128</figcaption></figure>
+    </div>
+    <div class="ladder dark">
+      <span class="ladder-label">深底</span>
+      <figure><img src="png/icon-16.png" width="16" height="16" alt="16px 图标"><figcaption>16</figcaption></figure>
+      <figure><img src="png/icon-24.png" width="24" height="24" alt="24px 图标"><figcaption>24</figcaption></figure>
+      <figure><img src="png/icon-32.png" width="32" height="32" alt="32px 图标"><figcaption>32</figcaption></figure>
+      <figure><img src="png/icon-48.png" width="48" height="48" alt="48px 图标"><figcaption>48</figcaption></figure>
+      <figure><img src="png/icon-64.png" width="64" height="64" alt="64px 图标"><figcaption>64</figcaption></figure>
+      <figure><img src="png/icon-128.png" width="128" height="128" alt="128px 图标"><figcaption>128</figcaption></figure>
+    </div>
+  </section>
+
+  <section aria-labelledby="context">
+    <h2 id="context">放进应用里</h2>
+    <p>标题栏用 16px 标志，不带容器；字标保持 Space Grotesk 的几何感，和方块的直边一致。</p>
+    <div class="titlebar">
+      <img src="png/mark-16.png" width="16" height="16" alt="">
+      <span>ResTree</span>
+      <span class="spacer"></span>
+      <span class="win">—  □  ×</span>
+    </div>
+    <div class="lockups">
+      <div class="lockup"><img src="restree-mark.svg" alt=""><span>ResTree</span></div>
+      <div class="lockup"><img src="restree-icon.svg" alt=""><span>ResTree</span></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="files">
+    <h2 id="files">文件</h2>
+    <p>全部在 <code>docs/logo/</code> 下，还没有提交 git。</p>
+    <table class="files">
+      <thead>
+        <tr><th scope="col">文件</th><th scope="col">内容</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>restree-mark.svg</code></td><td>主标志，透明底，128 网格</td></tr>
+        <tr><td><code>restree-mark-16.svg</code></td><td>16px 手工简化版，5 块，1px 间隙</td></tr>
+        <tr><td><code>restree-mark-mono.svg</code></td><td>单色版，使用 currentColor</td></tr>
+        <tr><td><code>restree-icon.svg</code></td><td>应用图标，1024 网格，含深蓝容器</td></tr>
+        <tr><td><code>restree-icon-16.svg</code></td><td>16px 应用图标</td></tr>
+        <tr><td><code>restree.ico</code></td><td>Windows：16 / 24 / 32 / 48 / 64 / 128 / 256</td></tr>
+        <tr><td><code>restree.icns</code></td><td>macOS：16 / 32 / 64 / 128 / 256 / 512 / 1024</td></tr>
+        <tr><td><code>png/window-icon-64.png</code></td><td>窗口图标：16px 简化稿放大到 64</td></tr>
+        <tr><td><code>png/</code></td><td>19 张切图：标志与图标，16–1024，透明底</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="closing">
+    <h2>下一步</h2>
+    <p>已经接进应用：Windows 的 exe 嵌入了 <code>restree.ico</code>，macOS 发布包会组装成 <code>ResTree.app</code>；窗口图标用 16px 简化稿的 64px 切图，应用图标和 Finder / Dock 用 <code>restree.icns</code>。</p>
+    <p><a href="../logo-studies.html">← 回到五个候选</a></p>
+  </section>
+</div>

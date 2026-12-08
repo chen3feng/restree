@@ -1,0 +1,767 @@
+<title>ResTree 标志候选</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  /* 版式：设计样张 —— 页眉 + 色板 + 五张候选卡 + 实际尺寸对比表 */
+  :root {
+    --font-display: "Space Grotesk", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-body: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    /* 标志色板：深蓝 → 主蓝 → 浅蓝 → 青，琥珀为焦点 */
+    --m1: #1B4FD1;
+    --m2: #2D7FF9;
+    --m3: #7CB3FF;
+    --m4: #16B8A6;
+    --m5: #FFB020;
+    --m6: #1B4FD1;
+
+    --bg: #F2F5F9;
+    --surface: #FFFFFF;
+    --surface-2: #EAF0F7;
+    --ink: #0E1624;
+    --muted: #5B6C85;
+    --line: #D9E1EC;
+    --accent: #2D7FF9;
+    --stage: #0B111C;
+    --stage-ink: #7E90AB;
+    --shadow: 0 1px 2px rgba(14, 22, 36, .05), 0 18px 40px -24px rgba(14, 22, 36, .35);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #080D15;
+      --surface: #101824;
+      --surface-2: #16202E;
+      --ink: #E9EEF6;
+      --muted: #94A4BA;
+      --line: #223044;
+      --accent: #5C9DFF;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .5), 0 18px 40px -24px rgba(0, 0, 0, .6);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #080D15;
+    --surface: #101824;
+    --surface-2: #16202E;
+    --ink: #E9EEF6;
+    --muted: #94A4BA;
+    --line: #223044;
+    --accent: #5C9DFF;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .5), 0 18px 40px -24px rgba(0, 0, 0, .6);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+
+  .page {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding-block: 40px 80px;
+  }
+
+  /* 页眉 */
+  .masthead-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 16px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .masthead-row span {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: .14em;
+    color: var(--muted);
+  }
+  .masthead-row .brand { color: var(--ink); }
+
+  h1 {
+    margin: 34px 0 0;
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: clamp(36px, 5.4vw, 58px);
+    line-height: 1.06;
+    letter-spacing: -.02em;
+    text-wrap: balance;
+  }
+  .lead {
+    margin: 16px 0 0;
+    max-width: 64ch;
+    font-size: 16.5px;
+    line-height: 1.75;
+    color: var(--muted);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 22px;
+  }
+  .chips span {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: .06em;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 5px 11px;
+  }
+  .chosen-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 10px;
+    margin-top: 22px;
+    padding: 12px 16px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .chosen-banner .eyebrow { color: var(--accent); }
+  .chosen-banner strong {
+    font-family: var(--font-display);
+    font-size: 15px;
+    color: var(--ink);
+  }
+  .chosen-banner a { color: var(--accent); text-underline-offset: 3px; }
+
+  /* 色板说明 */
+  .palette-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 28px;
+    align-items: center;
+    margin-top: 30px;
+    padding: 18px 22px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+  }
+  .palette-title {
+    margin: 0 0 4px;
+    font-family: var(--font-display);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    color: var(--ink);
+  }
+  .palette-copy p {
+    margin: 0;
+    max-width: 46ch;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--muted);
+  }
+  .swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .swatches li { display: grid; gap: 6px; }
+  .sw {
+    display: block;
+    width: 54px;
+    height: 30px;
+    border-radius: 7px;
+    background: var(--c);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .1);
+  }
+  .sw-lbl {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .sw-lbl b {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: .02em;
+    color: var(--ink);
+  }
+  .sw-lbl em { font-style: normal; color: var(--muted); }
+
+  /* 候选卡 */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    gap: 22px;
+    margin-top: 26px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+    min-width: 0;
+  }
+  @media (hover: hover) {
+    .card { transition: transform .25s ease; }
+    .card:hover { transform: translateY(-2px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .card { transition: none; }
+    .card:hover { transform: none; }
+  }
+  .stage {
+    position: relative;
+    display: grid;
+    place-items: center;
+    aspect-ratio: 16 / 10;
+    background-color: var(--stage);
+    background-image:
+      radial-gradient(circle at 50% 42%, rgba(45, 127, 249, .16), transparent 62%),
+      radial-gradient(rgba(255, 255, 255, .05) 1px, transparent 1.2px);
+    background-size: 100% 100%, 20px 20px;
+  }
+  .stage-num {
+    position: absolute;
+    top: 14px;
+    left: 17px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: .14em;
+    color: var(--stage-ink);
+  }
+  .stage-mark {
+    width: 42%;
+    max-width: 200px;
+    aspect-ratio: 1;
+    height: auto;
+  }
+  .card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 18px 20px 20px;
+    min-width: 0;
+  }
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: .08em;
+    color: var(--muted);
+  }
+  .card h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -.01em;
+    line-height: 1.2;
+  }
+  .desc {
+    margin: 0;
+    font-size: 13.5px;
+    line-height: 1.7;
+    color: var(--muted);
+  }
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 2px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .tags li {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--muted);
+    background: var(--surface-2);
+    border-radius: 6px;
+    padding: 3px 8px;
+  }
+  .sizes {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 18px;
+    margin-top: 8px;
+    padding: 12px 14px 10px;
+    background: var(--surface-2);
+    border-radius: 12px;
+  }
+  .size {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--muted);
+  }
+
+  /* 选择提示面板：补满网格，并与候选卡区分 */
+  .note {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px 26px;
+    background: transparent;
+    border: 1px dashed var(--line);
+    border-radius: 20px;
+    min-width: 0;
+  }
+  .note h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -.01em;
+  }
+  .note ul {
+    display: grid;
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .note li {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 14px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .note li:last-child { border-bottom: 0; }
+  .note .k { font-size: 13px; color: var(--muted); }
+  .note .v {
+    font-family: var(--font-display);
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  /* 对比表 */
+  .compare { margin-top: 64px; }
+  .compare h2, .closing h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 28px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    text-wrap: balance;
+  }
+  .compare p, .closing p {
+    margin: 10px 0 0;
+    max-width: 66ch;
+    font-size: 14px;
+    line-height: 1.7;
+    color: var(--muted);
+  }
+  .table-wrap {
+    margin-top: 20px;
+    overflow-x: auto;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+  }
+  table {
+    width: 100%;
+    min-width: 760px;
+    border-collapse: collapse;
+  }
+  th {
+    padding: 12px 16px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: .1em;
+    text-align: left;
+    white-space: nowrap;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line);
+  }
+  td {
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.rowname {
+    font-family: var(--font-display);
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .cell {
+    display: grid;
+    place-items: center;
+    width: 58px;
+    height: 46px;
+    border-radius: 8px;
+  }
+  .cell.dark { background: #0B111C; }
+  .cell.light { background: #F2F5F9; box-shadow: inset 0 0 0 1px #E2E8F0; }
+  .lockup {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    white-space: nowrap;
+  }
+  .lockup-name {
+    font-family: var(--font-display);
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+  }
+
+  /* 收尾 */
+  .closing {
+    margin-top: 64px;
+    padding-top: 28px;
+    border-top: 1px solid var(--line);
+  }
+  .closing .reco {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px dashed var(--line);
+  }
+  .closing .reco strong { color: var(--ink); font-weight: 600; }
+  code {
+    font-family: var(--font-mono);
+    font-size: .88em;
+    background: var(--surface-2);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+
+  /* 单色版 */
+  .mono-dark {
+    --m1: #FFFFFF; --m2: #FFFFFF; --m3: #FFFFFF;
+    --m4: #FFFFFF; --m5: #FFFFFF; --m6: #FFFFFF;
+  }
+  .mono-light {
+    --m1: #0E1624; --m2: #0E1624; --m3: #0E1624;
+    --m4: #0E1624; --m5: #0E1624; --m6: #0E1624;
+  }
+
+  @media (max-width: 760px) {
+    .palette-bar { grid-template-columns: 1fr; gap: 18px; }
+    .stage-mark { width: 48%; }
+    .page { padding-block: 28px 56px; }
+  }
+</style>
+
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" focusable="false">
+  <defs>
+    <clipPath id="clipCanopy"><circle cx="64" cy="52" r="40"/></clipPath>
+
+    <symbol id="m-canopy" viewBox="0 0 128 128">
+      <g clip-path="url(#clipCanopy)">
+        <rect x="24" y="10" width="34" height="42" rx="3" fill="var(--m1)"/>
+        <rect x="24" y="56" width="34" height="34" rx="3" fill="var(--m2)"/>
+        <rect x="62" y="10" width="20" height="22" rx="3" fill="var(--m3)"/>
+        <rect x="62" y="36" width="20" height="28" rx="3" fill="var(--m5)"/>
+        <rect x="62" y="68" width="20" height="22" rx="3" fill="var(--m4)"/>
+        <rect x="86" y="10" width="18" height="34" rx="3" fill="var(--m4)"/>
+        <rect x="86" y="48" width="18" height="22" rx="3" fill="var(--m2)"/>
+        <rect x="86" y="74" width="18" height="16" rx="3" fill="var(--m3)"/>
+      </g>
+      <rect x="57" y="88" width="14" height="26" rx="4" fill="var(--m6)"/>
+    </symbol>
+
+    <symbol id="m-tiles" viewBox="0 0 128 128">
+      <rect x="14" y="14" width="56" height="56" rx="14" fill="var(--m2)"/>
+      <rect x="76" y="14" width="38" height="30" rx="9" fill="var(--m5)"/>
+      <rect x="76" y="50" width="38" height="20" rx="7" fill="var(--m4)"/>
+      <rect x="14" y="76" width="30" height="38" rx="9" fill="var(--m1)"/>
+      <rect x="50" y="76" width="20" height="38" rx="7" fill="var(--m3)"/>
+      <rect x="76" y="76" width="38" height="38" rx="10" fill="var(--m2)"/>
+    </symbol>
+
+    <symbol id="m-branch" viewBox="0 0 128 128">
+      <g stroke="var(--m2)" stroke-width="6" stroke-linecap="round" fill="none">
+        <path d="M64 36 V50"/>
+        <path d="M25 50 H103"/>
+        <path d="M25 50 V60"/>
+        <path d="M64 50 V58"/>
+        <path d="M103 50 V64"/>
+      </g>
+      <rect x="42" y="8" width="44" height="30" rx="9" fill="var(--m2)"/>
+      <rect x="12" y="60" width="26" height="28" rx="7" fill="var(--m4)"/>
+      <rect x="48" y="58" width="32" height="46" rx="9" fill="var(--m5)"/>
+      <rect x="90" y="64" width="26" height="26" rx="7" fill="var(--m3)"/>
+    </symbol>
+
+    <symbol id="m-pixel" viewBox="0 0 128 128">
+      <rect x="40" y="6" width="14" height="14" rx="4" fill="var(--m3)"/>
+      <rect x="57" y="6" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="74" y="6" width="14" height="14" rx="4" fill="var(--m3)"/>
+      <rect x="23" y="23" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="40" y="23" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="57" y="23" width="14" height="14" rx="4" fill="var(--m4)"/>
+      <rect x="74" y="23" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="91" y="23" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="6" y="40" width="14" height="14" rx="4" fill="var(--m1)"/>
+      <rect x="23" y="40" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="40" y="40" width="14" height="14" rx="4" fill="var(--m5)"/>
+      <rect x="57" y="40" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="74" y="40" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="91" y="40" width="14" height="14" rx="4" fill="var(--m4)"/>
+      <rect x="108" y="40" width="14" height="14" rx="4" fill="var(--m1)"/>
+      <rect x="23" y="57" width="14" height="14" rx="4" fill="var(--m1)"/>
+      <rect x="40" y="57" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="57" y="57" width="14" height="14" rx="4" fill="var(--m3)"/>
+      <rect x="74" y="57" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="91" y="57" width="14" height="14" rx="4" fill="var(--m1)"/>
+      <rect x="40" y="74" width="14" height="14" rx="4" fill="var(--m1)"/>
+      <rect x="57" y="74" width="14" height="14" rx="4" fill="var(--m2)"/>
+      <rect x="74" y="74" width="14" height="14" rx="4" fill="var(--m1)"/>
+      <rect x="57" y="91" width="14" height="14" rx="4" fill="var(--m1)"/>
+      <rect x="57" y="108" width="14" height="14" rx="4" fill="var(--m1)"/>
+    </symbol>
+
+    <symbol id="m-strata" viewBox="0 0 128 128">
+      <rect x="48" y="8" width="32" height="14" rx="7" fill="var(--m3)"/>
+      <rect x="36" y="27" width="56" height="14" rx="7" fill="var(--m5)"/>
+      <rect x="24" y="46" width="80" height="14" rx="7" fill="var(--m2)"/>
+      <rect x="12" y="65" width="104" height="14" rx="7" fill="var(--m1)"/>
+      <rect x="58" y="84" width="12" height="30" rx="4" fill="var(--m6)"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="page">
+  <header class="masthead">
+    <div class="masthead-row">
+      <span class="brand">RESTREE</span>
+      <span>LOGO STUDIES · 2026.12</span>
+    </div>
+    <h1>ResTree 标志候选</h1>
+    <p class="lead">ResTree 把整机进程资源画成一张实时热力图。这五个方向都在回答同一个问题：怎样让「树」和「热力方块」同时出现在一个 16px 还认得出的标记里。</p>
+    <div class="chips">
+      <span>5 个方向</span>
+      <span>深 / 浅底</span>
+      <span>单色版</span>
+      <span>16px 实测</span>
+    </div>
+    <div class="chosen-banner">
+      <span class="eyebrow">已选定</span>
+      <strong>Tiles</strong>
+      <span>细化稿与切图见 <a href="logo/index.html">logo/index.html</a></span>
+    </div>
+  </header>
+
+  <section class="palette-bar" aria-label="共用色板">
+    <div class="palette-copy">
+      <h2 class="palette-title">共用色板</h2>
+      <p>琥珀色只留给最占资源的那一块，和热力图里最显眼的焦点一致。</p>
+    </div>
+    <ul class="swatches">
+      <li><span class="sw" style="--c: var(--m1)"></span><span class="sw-lbl"><b>#1B4FD1</b><em>深蓝</em></span></li>
+      <li><span class="sw" style="--c: var(--m2)"></span><span class="sw-lbl"><b>#2D7FF9</b><em>主蓝</em></span></li>
+      <li><span class="sw" style="--c: var(--m3)"></span><span class="sw-lbl"><b>#7CB3FF</b><em>浅蓝</em></span></li>
+      <li><span class="sw" style="--c: var(--m4)"></span><span class="sw-lbl"><b>#16B8A6</b><em>青</em></span></li>
+      <li><span class="sw" style="--c: var(--m5)"></span><span class="sw-lbl"><b>#FFB020</b><em>琥珀</em></span></li>
+    </ul>
+  </section>
+
+  <main class="grid">
+    <article class="card">
+      <div class="stage">
+        <span class="stage-num">01</span>
+        <svg class="stage-mark" viewBox="0 0 128 128" aria-hidden="true"><use href="#m-canopy"/></svg>
+      </div>
+      <div class="card-body">
+        <div class="eyebrow">树冠热力图</div>
+        <h2>Canopy</h2>
+        <p class="desc">树冠是一张圆形热力图，树干收在下方。远看是树，近看是图；琥珀色那一块代表当前最占资源的进程。</p>
+        <ul class="tags"><li>具象</li><li>一眼认得出</li><li>深浅底都成立</li></ul>
+        <div class="sizes" aria-label="尺寸预览">
+          <div class="size"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-canopy"/></svg><span>16</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-canopy"/></svg><span>24</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-canopy"/></svg><span>32</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:48px;height:48px" aria-hidden="true"><use href="#m-canopy"/></svg><span>48</span></div>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="stage">
+        <span class="stage-num">02</span>
+        <svg class="stage-mark" viewBox="0 0 128 128" aria-hidden="true"><use href="#m-tiles"/></svg>
+      </div>
+      <div class="card-body">
+        <div class="eyebrow">方块集合</div>
+        <h2>Tiles</h2>
+        <p class="desc">去掉树干，只留热力图本身：大小不一的圆角方块咬合成一个整体。它更像应用图标，也最经得起缩小。</p>
+        <ul class="tags"><li>抽象</li><li>应用图标</li><li>最耐缩小</li></ul>
+        <div class="sizes" aria-label="尺寸预览">
+          <div class="size"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-tiles"/></svg><span>16</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-tiles"/></svg><span>24</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-tiles"/></svg><span>32</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:48px;height:48px" aria-hidden="true"><use href="#m-tiles"/></svg><span>48</span></div>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="stage">
+        <span class="stage-num">03</span>
+        <svg class="stage-mark" viewBox="0 0 128 128" aria-hidden="true"><use href="#m-branch"/></svg>
+      </div>
+      <div class="card-body">
+        <div class="eyebrow">进程分支</div>
+        <h2>Branch</h2>
+        <p class="desc">根节点分出三个大小不同的子节点，连线就是父子进程关系。它对应「进程树」视图，强调层级而不是面积。</p>
+        <ul class="tags"><li>结构</li><li>工程感</li><li>信息量高</li></ul>
+        <div class="sizes" aria-label="尺寸预览">
+          <div class="size"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-branch"/></svg><span>16</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-branch"/></svg><span>24</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-branch"/></svg><span>32</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:48px;height:48px" aria-hidden="true"><use href="#m-branch"/></svg><span>48</span></div>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="stage">
+        <span class="stage-num">04</span>
+        <svg class="stage-mark" viewBox="0 0 128 128" aria-hidden="true"><use href="#m-pixel"/></svg>
+      </div>
+      <div class="card-body">
+        <div class="eyebrow">像素树</div>
+        <h2>Pixel</h2>
+        <p class="desc">在 7×7 网格里点亮一棵树，每个格子仍是一块热力单元。16px 下轮廓最稳，也最有工具软件的像素气质。</p>
+        <ul class="tags"><li>像素</li><li>16px 最稳</li><li>个性强</li></ul>
+        <div class="sizes" aria-label="尺寸预览">
+          <div class="size"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-pixel"/></svg><span>16</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-pixel"/></svg><span>24</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-pixel"/></svg><span>32</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:48px;height:48px" aria-hidden="true"><use href="#m-pixel"/></svg><span>48</span></div>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="stage">
+        <span class="stage-num">05</span>
+        <svg class="stage-mark" viewBox="0 0 128 128" aria-hidden="true"><use href="#m-strata"/></svg>
+      </div>
+      <div class="card-body">
+        <div class="eyebrow">分层树冠</div>
+        <h2>Strata</h2>
+        <p class="desc">四条横条从上到下逐层变宽，收成树冠，底部一根树干。既是资源条，也是一棵冷杉；单色印刷最干净。</p>
+        <ul class="tags"><li>数据感</li><li>极简</li><li>单色最强</li></ul>
+        <div class="sizes" aria-label="尺寸预览">
+          <div class="size"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-strata"/></svg><span>16</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-strata"/></svg><span>24</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-strata"/></svg><span>32</span></div>
+          <div class="size"><svg viewBox="0 0 128 128" style="width:48px;height:48px" aria-hidden="true"><use href="#m-strata"/></svg><span>48</span></div>
+        </div>
+      </div>
+    </article>
+
+    <aside class="note">
+      <div class="eyebrow">怎么选</div>
+      <h2>按用途挑</h2>
+      <ul>
+        <li><span class="k">要一眼看出是树</span><span class="v">Canopy</span></li>
+        <li><span class="k">要当应用图标</span><span class="v">Tiles</span></li>
+        <li><span class="k">要 16px 最稳</span><span class="v">Pixel</span></li>
+        <li><span class="k">要单色最干净</span><span class="v">Strata</span></li>
+        <li><span class="k">要层级最清楚</span><span class="v">Branch</span></li>
+      </ul>
+    </aside>
+  </main>
+
+  <section class="compare">
+    <h2>缩小与单色</h2>
+    <p>标志最终会出现在标题栏、任务栏和 Dock 里。下表按实际像素显示，没有放大；单色两列用于图标、印章和单色印刷。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">方案</th>
+            <th scope="col">16 px</th>
+            <th scope="col">24 px</th>
+            <th scope="col">32 px</th>
+            <th scope="col">单色 · 深底</th>
+            <th scope="col">单色 · 浅底</th>
+            <th scope="col">与字标组合</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="rowname">Canopy</td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-canopy"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-canopy"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-canopy"/></svg></div></td>
+            <td><div class="cell dark"><svg class="mono-dark" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-canopy"/></svg></div></td>
+            <td><div class="cell light"><svg class="mono-light" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-canopy"/></svg></div></td>
+            <td><div class="lockup"><svg viewBox="0 0 128 128" style="width:28px;height:28px" aria-hidden="true"><use href="#m-canopy"/></svg><span class="lockup-name">ResTree</span></div></td>
+          </tr>
+          <tr>
+            <td class="rowname">Tiles</td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-tiles"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-tiles"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-tiles"/></svg></div></td>
+            <td><div class="cell dark"><svg class="mono-dark" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-tiles"/></svg></div></td>
+            <td><div class="cell light"><svg class="mono-light" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-tiles"/></svg></div></td>
+            <td><div class="lockup"><svg viewBox="0 0 128 128" style="width:28px;height:28px" aria-hidden="true"><use href="#m-tiles"/></svg><span class="lockup-name">ResTree</span></div></td>
+          </tr>
+          <tr>
+            <td class="rowname">Branch</td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-branch"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-branch"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-branch"/></svg></div></td>
+            <td><div class="cell dark"><svg class="mono-dark" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-branch"/></svg></div></td>
+            <td><div class="cell light"><svg class="mono-light" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-branch"/></svg></div></td>
+            <td><div class="lockup"><svg viewBox="0 0 128 128" style="width:28px;height:28px" aria-hidden="true"><use href="#m-branch"/></svg><span class="lockup-name">ResTree</span></div></td>
+          </tr>
+          <tr>
+            <td class="rowname">Pixel</td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-pixel"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-pixel"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-pixel"/></svg></div></td>
+            <td><div class="cell dark"><svg class="mono-dark" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-pixel"/></svg></div></td>
+            <td><div class="cell light"><svg class="mono-light" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-pixel"/></svg></div></td>
+            <td><div class="lockup"><svg viewBox="0 0 128 128" style="width:28px;height:28px" aria-hidden="true"><use href="#m-pixel"/></svg><span class="lockup-name">ResTree</span></div></td>
+          </tr>
+          <tr>
+            <td class="rowname">Strata</td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:16px;height:16px" aria-hidden="true"><use href="#m-strata"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:24px;height:24px" aria-hidden="true"><use href="#m-strata"/></svg></div></td>
+            <td><div class="cell"><svg viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-strata"/></svg></div></td>
+            <td><div class="cell dark"><svg class="mono-dark" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-strata"/></svg></div></td>
+            <td><div class="cell light"><svg class="mono-light" viewBox="0 0 128 128" style="width:32px;height:32px" aria-hidden="true"><use href="#m-strata"/></svg></div></td>
+            <td><div class="lockup"><svg viewBox="0 0 128 128" style="width:28px;height:28px" aria-hidden="true"><use href="#m-strata"/></svg><span class="lockup-name">ResTree</span></div></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="closing">
+    <h2>下一步</h2>
+    <p>挑一个方向，我按它出细化稿：16px 手工微调、深浅两套、单色版，以及 Windows <code>.ico</code> 与 macOS <code>.icns</code> 切图。</p>
+    <p class="reco"><strong>已选定：Tiles。</strong> 它最像应用图标，也是五个里最耐缩小的一个；细化稿和切图见 <a href="logo/index.html">logo/index.html</a>。</p>
+  </section>
+</div>

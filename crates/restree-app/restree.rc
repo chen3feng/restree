@@ -1,0 +1,39 @@
+#include <winver.h>
+
+#ifndef RESTREE_VERSION
+#define RESTREE_VERSION 0,1,0,0
+#endif
+#ifndef RESTREE_VERSION_STRING
+#define RESTREE_VERSION_STRING "0.1.0"
+#endif
+
+1 ICON "../../docs/logo/restree.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION RESTREE_VERSION
+ PRODUCTVERSION RESTREE_VERSION
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "ResTree contributors"
+            VALUE "FileDescription", "ResTree"
+            VALUE "FileVersion", RESTREE_VERSION_STRING
+            VALUE "InternalName", "restree"
+            VALUE "LegalCopyright", "MIT License"
+            VALUE "OriginalFilename", "restree.exe"
+            VALUE "ProductName", "ResTree"
+            VALUE "ProductVersion", RESTREE_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
