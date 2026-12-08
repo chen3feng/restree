@@ -587,13 +587,48 @@ impl ResTreeApp {
                     let matched =
                         self.search.is_empty() || cache.matches.contains(base_key(&item.key));
                     let fill = if matched { color } else { dim_color(color) };
-                    painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
-                    painter.rect_stroke(
-                        rect,
-                        egui::CornerRadius::ZERO,
-                        egui::Stroke::new(1.0, border_color(self.dark)),
-                        egui::StrokeKind::Inside,
-                    );
+                    let is_container = cache.containers.contains(&item.key);
+                    let inset = inset_for_depth(item.depth, is_container);
+                    let fill_rect = rect.shrink(inset);
+                    if fill_rect.is_positive() {
+                        painter.rect_filled(fill_rect, egui::CornerRadius::ZERO, fill);
+                    }
+
+                    // Containers are outlined at a depth-dependent weight; leaves
+                    // keep the thin separating line. This is what lets a parent
+                    // frame read as containing its children rather than as a
+                    // sibling of them.
+                    if is_container {
+                        // A stroke that wide on a tiny rectangle paints the whole
+                        // block solid, so the width is capped by what the rect can
+                        // actually show without swallowing its interior.
+                        let width =
+                            container_border_width(item.depth).min(max_workable_border(rect));
+                        if width >= MIN_BORDER_WIDTH {
+                            painter.rect_stroke(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(width, border_color(self.dark)),
+                                egui::StrokeKind::Inside,
+                            );
+                        } else if fill_rect.is_positive() {
+                            // Too small for a frame: a hairline still separates it
+                            // from its neighbours without hiding the fill.
+                            painter.rect_stroke(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(MIN_BORDER_WIDTH, border_color(self.dark)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    } else {
+                        painter.rect_stroke(
+                            fill_rect,
+                            egui::CornerRadius::ZERO,
+                            egui::Stroke::new(1.0, border_color(self.dark)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                 }
 
                 // Container badges are drawn after leaf labels so they stay legible.
@@ -1369,6 +1404,52 @@ fn border_color(dark: bool) -> egui::Color32 {
     }
 }
 
+/// Outline width for a nested container at `depth`.
+///
+/// Depth has to be readable at a glance, so outer containers get a heavier line
+/// and the weight falls off with depth. The 1 px that used to be drawn at every
+/// level made a parent's border indistinguishable from a child's.
+fn container_border_width(depth: usize) -> f32 {
+    match depth {
+        0 | 1 => 3.0,
+        2 => 2.5,
+        _ => 2.0,
+    }
+}
+
+/// Thinnest outline worth drawing, in points.
+const MIN_BORDER_WIDTH: f32 = 1.0;
+
+/// The widest stroke a rectangle can carry without swallowing its interior.
+///
+/// An inside stroke covers `width` points on each of the four edges, so a border
+/// thicker than half the shorter side turns the whole block into a solid outline
+/// and the fill and children behind it disappear. Half is the hard limit; a small
+/// margin keeps a visible interior.
+fn max_workable_border(rect: egui::Rect) -> f32 {
+    let short_side = rect.width().min(rect.height());
+    (short_side * 0.25).max(0.0)
+}
+
+/// How far a node's fill is inset from its rectangle, in points.
+///
+/// The gap is what makes containment visible: a child no longer touches its
+/// parent's edge, so the parent shows through as a frame instead of the two
+/// merging into one block. Only nested levels inset; top-level siblings already
+/// have separate rectangles.
+fn inset_for_depth(depth: usize, is_container: bool) -> f32 {
+    if is_container {
+        // Containers inset their own fill so their children have a frame to sit in.
+        1.5
+    } else {
+        match depth {
+            0 => 0.0,
+            1 => 1.0,
+            _ => 1.5,
+        }
+    }
+}
+
 const BADGE_PADDING: egui::Vec2 = egui::Vec2::new(4.0, 2.0);
 
 fn draw_leaf_label(
@@ -1682,6 +1763,48 @@ mod tests {
         assert_eq!(target.kind, NodeKind::Process);
         assert_eq!(target.process_ids, vec![ProcessId::new(1, 100)]);
         assert_eq!(target.subtree_ids.len(), 3);
+    }
+
+    #[test]
+    fn border_width_shrinks_with_depth_but_stays_visible() {
+        let outer = container_border_width(1);
+        let middle = container_border_width(2);
+        let inner = container_border_width(5);
+        assert!(
+            outer > middle && middle > inner,
+            "weight must fall off with depth"
+        );
+        assert!(
+            inner >= MIN_BORDER_WIDTH,
+            "deep containers must stay visible"
+        );
+    }
+
+    #[test]
+    fn tiny_rectangles_cap_their_border_instead_of_going_solid() {
+        // A 4x4 container cannot carry a 3px inside stroke: it would paint the
+        // whole block. The cap leaves a visible interior.
+        let tiny = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(4.0, 4.0));
+        assert!(max_workable_border(tiny) < container_border_width(1));
+
+        // A normal rectangle is unaffected by the cap.
+        let normal = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 120.0));
+        assert!(max_workable_border(normal) > container_border_width(1));
+    }
+
+    #[test]
+    fn border_cap_leaves_room_for_fill() {
+        // The capped stroke covers at most a quarter of the short side per edge,
+        // so half the short side remains as interior.
+        for side in [4.0f32, 8.0, 16.0, 64.0] {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(side, side));
+            let width = max_workable_border(rect).min(container_border_width(1));
+            let interior = side - 2.0 * width;
+            assert!(
+                interior > 0.0,
+                "side {side} would be fully covered by a {width}px border"
+            );
+        }
     }
 
     #[test]
