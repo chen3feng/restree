@@ -144,7 +144,10 @@ blocking process enumeration.
 | CPU normalized | Derived | Per-core / logical CPU count |
 | Resident memory | Yes | Working Set on Windows, Resident on macOS |
 | GPU memory | Windows only | Dedicated + shared usage per process; macOS exposes no per-process figure |
-| Virtual memory | Yes | Semantics differ by OS; labeled |
+| Virtual memory | Yes | macOS: virtual address size. Windows: private commit / pagefile charge, labeled "Commit (pagefile)" |
+| Memory pressure | macOS graded; Windows boolean | macOS Normal/Warning/Critical; Windows low-memory only, shown as Warning |
+| Swap | Yes | macOS swap file; Windows commit beyond physical RAM |
+| Page-in rate | Yes | macOS derived from a lifetime counter over real elapsed time; Windows PDH Pages Input/sec |
 | User account | Best effort | May be unavailable |
 | Process status | Yes | |
 | Thread count | Not available in MVP | `sysinfo` does not expose it portably |
@@ -202,6 +205,11 @@ Known limitations to document:
 - Shared pages may be counted in more than one process. The UI must state that the
   treemap shows "share of represented process memory", not exclusive physical usage.
 - The status bar may show total physical RAM separately, clearly labeled.
+- Memory pressure, swap and page-in rate are additional status-bar signals. They must not
+  replace or blend into the resident-memory metric: swap and resident are different
+  quantities and reporting them in one treemap would be misleading.
+- The first sample reports no page-in rate, because there is no previous sample to
+  measure against. It must not be shown as 0.
 
 ---
 

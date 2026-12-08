@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use restree_collector::{Collector, KillMode, KillReport};
+use restree_collector::{format_page_in_rate, Collector, KillMode, KillReport};
 use restree_core::format::{format_bytes, format_percent};
 use restree_core::node::{base_key, NodeKind, ProcessInfo, ResourceNode};
 use restree_core::treemap::{self, LayoutMode, Rect, TreemapLayout};
 use restree_core::{
-    build_application_model, build_process_tree, GpuMemoryInfo, ProcessId, ProcessSnapshot,
-    ResourceMetric,
+    build_application_model, build_process_tree, GpuMemoryInfo, MemoryPressure, ProcessId,
+    ProcessSnapshot, ResourceMetric, SwapInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -380,11 +380,45 @@ impl ResTreeApp {
                         ui.separator();
                         ui.label(device_gpu_label(gpu));
                     }
+                    if let Some(pressure) = snapshot.memory_pressure {
+                        ui.separator();
+                        ui.label(pressure_label(pressure, self.dark));
+                        if let Some(hint) = self.pressure_hint(pressure) {
+                            ui.label(
+                                egui::RichText::new(hint)
+                                    .color(pressure_color(pressure, self.dark)),
+                            );
+                        }
+                    }
+                    if let Some(swap) = snapshot.swap {
+                        ui.separator();
+                        ui.label(swap_label(swap));
+                    }
+                    ui.separator();
+                    ui.label(format!(
+                        "Page-ins: {}",
+                        format_page_in_rate(snapshot.page_ins_per_sec)
+                    ));
                 } else {
                     ui.label("Waiting for the first sample...");
                 }
             });
         });
+    }
+
+    /// What to do about the current pressure level, when it is not normal.
+    ///
+    /// The status bar is the place where the diagnosis has to be actionable:
+    /// "Warning" alone does not tell the user that their inference model is
+    /// the thing that has to shrink.
+    fn pressure_hint(&self, pressure: MemoryPressure) -> Option<&'static str> {
+        match pressure {
+            MemoryPressure::Normal => None,
+            MemoryPressure::Warning => {
+                Some("memory is being compressed or paged out; expect stalls")
+            }
+            MemoryPressure::Critical => Some("the system is thrashing; expect long stalls"),
+        }
     }
 
     fn details_panel(&mut self, ui: &mut egui::Ui) {
@@ -469,7 +503,11 @@ impl ResTreeApp {
                         format_percent(process.cpu_normalized as f64),
                     );
                     detail_row(ui, "Resident", format_bytes(process.memory_resident));
-                    detail_row(ui, "Virtual", format_bytes(process.memory_virtual));
+                    detail_row(
+                        ui,
+                        restree_core::memory_virtual_label(),
+                        format_bytes(process.memory_virtual),
+                    );
                     detail_row(
                         ui,
                         "GPU memory",
@@ -1046,6 +1084,36 @@ impl ResTreeApp {
                      subtrees. The (self) rectangle is the parent's own share.",
                 );
                 ui.separator();
+                ui.label(egui::RichText::new("Memory pressure and swap").strong());
+                ui.label(
+                    "Memory pressure is the machine-wide signal that the system is short of \
+                     RAM. A running process can then be slow with no high CPU and no resident \
+                     memory near total RAM, because the system is compressing memory or reading \
+                     pages back from the SSD.",
+                );
+                ui.label(
+                    "- macOS reports Normal, Warning and Critical (kern.memorystatus_vm_pressure_level).",
+                );
+                ui.label(
+                    "- Windows exposes only a low-memory condition, shown as Warning; it has no \
+                     graded level.",
+                );
+                ui.label(
+                    "- Swap is the macOS swap file (vm.swapusage) and, on Windows, commit charge \
+                     beyond physical RAM.",
+                );
+                ui.label(
+                    "- Page-ins per second is the rate pages are read back from storage. On macOS \
+                     it is the change in the cumulative host_statistics64 counter over the real \
+                     sampling interval; on Windows it is the PDH Pages Input/sec counter. The \
+                     first sample reports n/a because there is nothing to measure against.",
+                );
+                ui.label(
+                    "- There is no per-process swap figure on macOS, and the Windows commit \
+                     figure is the process's private commit (Task Manager's \"Commit size\"), \
+                     labelled \"Commit (pagefile)\" in the details panel.",
+                );
+                ui.separator();
                 ui.label(egui::RichText::new("Killing").strong());
                 ui.label(
                     "Right-click a rectangle to terminate or force-kill a process, application \
@@ -1317,6 +1385,56 @@ fn device_gpu_label(gpu: GpuMemoryInfo) -> String {
         Some(total) => format!("GPU: {} / {}", format_bytes(gpu.used), format_bytes(total)),
         None => format!("GPU: {} in use", format_bytes(gpu.used)),
     }
+}
+
+/// Status-bar text for the machine-wide memory pressure level.
+fn pressure_label(pressure: MemoryPressure, dark: bool) -> egui::RichText {
+    egui::RichText::new(format!("Memory pressure: {}", pressure.label()))
+        .color(pressure_color(pressure, dark))
+}
+
+fn pressure_color(pressure: MemoryPressure, dark: bool) -> egui::Color32 {
+    match pressure {
+        MemoryPressure::Normal => {
+            if dark {
+                egui::Color32::from_rgb(150, 200, 150)
+            } else {
+                egui::Color32::from_rgb(40, 110, 40)
+            }
+        }
+        MemoryPressure::Warning => {
+            if dark {
+                egui::Color32::from_rgb(230, 180, 90)
+            } else {
+                egui::Color32::from_rgb(150, 95, 0)
+            }
+        }
+        MemoryPressure::Critical => {
+            if dark {
+                egui::Color32::from_rgb(240, 120, 120)
+            } else {
+                egui::Color32::from_rgb(170, 30, 30)
+            }
+        }
+    }
+}
+
+/// Status-bar text for swap.
+///
+/// `SwapInfo::new` rejects a zero total, so this normally divides by a real
+/// capacity; the guard remains because the fields are public.
+fn swap_label(swap: SwapInfo) -> String {
+    let percent = if swap.total == 0 {
+        0.0
+    } else {
+        swap.used as f64 / swap.total as f64 * 100.0
+    };
+    format!(
+        "Swap: {} / {} ({})",
+        format_bytes(swap.used),
+        format_bytes(swap.total),
+        format_percent(percent)
+    )
 }
 
 fn format_start_time(seconds: u64) -> String {
@@ -1820,5 +1938,53 @@ mod tests {
             total: Some(2 * 1024 * 1024 * 1024),
         };
         assert_eq!(device_gpu_label(gpu), "GPU: 512.0 MB / 2.0 GB");
+    }
+
+    #[test]
+    fn swap_label_shows_used_and_total_with_a_percentage() {
+        // Known answer: 2 GB of 8 GB is 25.0%.
+        let swap = SwapInfo {
+            used: 2 * 1024 * 1024 * 1024,
+            total: 8 * 1024 * 1024 * 1024,
+        };
+        assert_eq!(swap_label(swap), "Swap: 2.0 GB / 8.0 GB (25.0%)");
+    }
+
+    #[test]
+    fn swap_label_handles_a_fully_used_swap_file() {
+        let swap = SwapInfo {
+            used: 1024,
+            total: 1024,
+        };
+        assert_eq!(swap_label(swap), "Swap: 1.0 KB / 1.0 KB (100.0%)");
+    }
+
+    #[test]
+    fn pressure_labels_name_the_level_and_its_meaning() {
+        assert_eq!(MemoryPressure::Normal.label(), "Normal");
+        assert_eq!(MemoryPressure::Warning.label(), "Warning");
+        assert_eq!(MemoryPressure::Critical.label(), "Critical");
+
+        // The status bar renders the level text, not just a colour, so the
+        // meaning survives a monochrome or high-contrast theme.
+        assert_eq!(
+            pressure_label(MemoryPressure::Warning, true).text(),
+            "Memory pressure: Warning"
+        );
+    }
+
+    #[test]
+    fn pressure_colours_are_distinct_per_level() {
+        let colours: Vec<_> = [
+            MemoryPressure::Normal,
+            MemoryPressure::Warning,
+            MemoryPressure::Critical,
+        ]
+        .iter()
+        .map(|level| pressure_color(*level, true))
+        .collect();
+        assert_ne!(colours[0], colours[1]);
+        assert_ne!(colours[1], colours[2]);
+        assert_ne!(colours[0], colours[2]);
     }
 }
