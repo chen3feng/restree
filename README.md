@@ -11,7 +11,8 @@ It presents the same process snapshot through two independent organization model
   outermost macOS `.app` bundle).
 - **Process Tree** — the real parent/child process hierarchy.
 
-Both views support resident memory and CPU, with per-core and normalized CPU modes.
+Both views support resident memory, CPU (per-core and normalized) and, on Windows, GPU
+memory per process.
 
 ## Status
 
@@ -23,7 +24,9 @@ notarization yet.
 
 - Live process sampling on a background thread; the UI only reads immutable snapshots.
 - Squarified treemap with flat (Applications) and nested (Process Tree) layouts.
-- Memory treemap (working set / resident) and CPU treemap.
+- Memory treemap (working set / resident), CPU treemap and, on Windows, a per-process GPU
+  memory treemap.
+- Device-level GPU memory in the status bar on Windows and macOS.
 - Click to select, double-click to drill down, breadcrumb navigation.
 - Hover highlighting and tooltips with name, PID, PPID, CPU, memory and executable path.
 - Search by process name or PID; non-matches are dimmed.
@@ -60,7 +63,7 @@ portable: copy it and run it; there are no runtime data files next to it.
 | Control | Behavior |
 | --- | --- |
 | Applications / Process Tree | Switch organization model. Each view keeps its own drill-down path. |
-| Memory / CPU selector | Choose the metric that determines rectangle area. |
+| Metric selector | Choose the metric that determines rectangle area: memory, CPU or GPU memory. |
 | Search | Filter by process name or PID; ancestors of matches stay visible. |
 | Pause / Resume | Stop sampling without closing the window. |
 | Light / Dark | Toggle the theme. |
@@ -89,6 +92,20 @@ total physical RAM separately.
 
 The selected mode is always visible in the toolbar and the Info window.
 
+**GPU memory** is the GPU memory the process has allocated: dedicated plus shared usage
+from the Windows `GPU Process Memory` performance counters (the same source Task Manager
+uses). The metric is Windows-only. macOS exposes no per-process GPU memory figure through
+any public API: `rusage_info` carries physical and neural footprints but no graphics
+footprint, and the `task_vm_info` graphics ledger needs a task port, which requires
+entitlements. On macOS the metric is disabled in the selector and the reason is shown on
+hover. Processes with no GPU allocation report zero, not "unavailable".
+
+Independently of the per-process metric, the status bar shows device-level GPU memory in
+use on both platforms: the `GPU Adapter Memory` counters on Windows and the IOKit
+`IOAccelerator` `PerformanceStatistics` values on macOS. macOS does not report GPU
+capacity, so only the used figure is shown there; it is a machine-wide number and cannot
+be split across processes.
+
 ## Overhead
 
 Measured on Windows 10 with the release build, a 1 s refresh interval, 286 processes and
@@ -110,6 +127,9 @@ sharing it may also receive the signal. *Force kill* uses `TerminateProcess` sem
 Other MVP limitations:
 
 - Thread and handle counts are not available (`sysinfo` does not expose them portably).
+- Per-process GPU memory is Windows-only; macOS shows only the device-level used figure.
+  GPU memory of processes owned by other users or of protected processes may be missing on
+  Windows.
 - All `svchost.exe` processes are grouped as one application; package identity and AUMID
   are not used.
 - Zero-value nodes have no rectangle; they remain visible in the details panel.

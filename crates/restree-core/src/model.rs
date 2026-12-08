@@ -49,6 +49,12 @@ pub struct ProcessSample {
     pub memory_resident: u64,
     /// Virtual address space bytes.
     pub memory_virtual: u64,
+    /// Bytes of GPU memory the process has allocated.
+    ///
+    /// `None` means the platform (or this process) does not expose a per-process
+    /// GPU memory figure; it is never silently reported as zero. Only Windows
+    /// provides it today (PDH `GPU Process Memory`, dedicated + shared).
+    pub memory_gpu: Option<u64>,
     pub thread_count: Option<u32>,
     /// Whether the platform exposed the basic identifying fields.
     pub accessible: bool,
@@ -65,12 +71,26 @@ impl ProcessSample {
     }
 }
 
+/// Device-level GPU memory, when the platform exposes it.
+///
+/// This is a machine-wide figure and is never split across processes; the
+/// per-process view uses [`ProcessSample::memory_gpu`] instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuMemoryInfo {
+    /// GPU memory currently in use.
+    pub used: u64,
+    /// Installed / budget GPU memory, when the platform reports it.
+    pub total: Option<u64>,
+}
+
 /// Immutable result of one sampling cycle.
 #[derive(Clone, Debug)]
 pub struct ProcessSnapshot {
     pub taken_at: SystemTime,
     pub logical_cpus: usize,
     pub total_memory: u64,
+    /// Device-level GPU memory, `None` where the platform does not report it.
+    pub gpu_memory: Option<GpuMemoryInfo>,
     pub processes: Vec<ProcessSample>,
 }
 
@@ -81,6 +101,17 @@ impl ProcessSnapshot {
 
     pub fn total_memory_resident(&self) -> u64 {
         self.processes.iter().map(|p| p.memory_resident).sum()
+    }
+
+    /// Sum of the represented per-process GPU memory.
+    ///
+    /// Processes whose GPU memory is unknown contribute nothing, so this is the
+    /// sum of *known* values. Returns `None` when no process reports one.
+    pub fn total_memory_gpu(&self) -> Option<u64> {
+        self.processes
+            .iter()
+            .filter_map(|p| p.memory_gpu)
+            .reduce(|acc, value| acc.saturating_add(value))
     }
 
     pub fn total_cpu_per_core(&self) -> f32 {
@@ -119,6 +150,7 @@ pub fn sample(
         cpu_per_core,
         memory_resident,
         memory_virtual: memory_resident * 2,
+        memory_gpu: Some(memory_resident / 10),
         thread_count: None,
         accessible: true,
     }
@@ -130,6 +162,10 @@ pub fn snapshot(processes: Vec<ProcessSample>) -> ProcessSnapshot {
         taken_at: SystemTime::UNIX_EPOCH,
         logical_cpus: 8,
         total_memory: 16 * 1024 * 1024 * 1024,
+        gpu_memory: Some(GpuMemoryInfo {
+            used: 1024,
+            total: Some(2048),
+        }),
         processes,
     }
 }
@@ -161,5 +197,27 @@ mod tests {
         assert_eq!(snap.total_memory_resident(), 300);
         assert!((snap.total_cpu_per_core() - 30.0).abs() < 1e-6);
         assert!((snap.total_cpu_normalized() - 3.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn total_gpu_memory_sums_only_known_values() {
+        let mut a = sample(1, None, "a", 100, 0.0);
+        let mut b = sample(2, Some(1), "b", 200, 0.0);
+        let mut c = sample(3, Some(1), "c", 300, 0.0);
+        a.memory_gpu = Some(1000);
+        b.memory_gpu = None;
+        c.memory_gpu = Some(500);
+
+        let snap = snapshot(vec![a, b, c]);
+
+        assert_eq!(snap.total_memory_gpu(), Some(1500));
+    }
+
+    #[test]
+    fn total_gpu_memory_is_none_without_any_known_value() {
+        let mut a = sample(1, None, "a", 100, 0.0);
+        a.memory_gpu = None;
+        assert_eq!(snapshot(vec![a]).total_memory_gpu(), None);
+        assert_eq!(snapshot(Vec::new()).total_memory_gpu(), None);
     }
 }

@@ -22,8 +22,8 @@ It provides two independent organization models over the same process snapshot:
 1. **Application View** — processes grouped by application.
 2. **Process Tree View** — the actual parent/child process hierarchy.
 
-Both views support memory and CPU visualization. The treemap is the primary user
-interface; tables and panels are supplementary.
+Both views support memory, CPU and (on Windows) per-process GPU memory visualization.
+The treemap is the primary user interface; tables and panels are supplementary.
 
 Goals:
 
@@ -143,6 +143,7 @@ blocking process enumeration.
 | CPU per-core | Yes | Percent of one logical CPU; may exceed 100% |
 | CPU normalized | Derived | Per-core / logical CPU count |
 | Resident memory | Yes | Working Set on Windows, Resident on macOS |
+| GPU memory | Windows only | Dedicated + shared usage per process; macOS exposes no per-process figure |
 | Virtual memory | Yes | Semantics differ by OS; labeled |
 | User account | Best effort | May be unavailable |
 | Process status | Yes | |
