@@ -9,13 +9,15 @@ use restree_core::format::{format_bytes, format_bytes_per_sec, format_percent};
 use restree_core::node::{base_key, NodeKind, ProcessInfo, ResourceNode};
 use restree_core::treemap::{self, LayoutMode, Rect, TreemapLayout};
 use restree_core::{
-    build_application_model, build_process_tree, GpuMemoryInfo, MemoryPressure, ProcessId,
-    ProcessSnapshot, ResourceMetric, SwapInfo,
+    build_application_model, build_process_tree, top_processes, GpuMemoryInfo, MemoryPressure,
+    ProcessId, ProcessSnapshot, ResourceMetric, SwapInfo,
 };
 use serde::{Deserialize, Serialize};
 
 const SETTINGS_KEY: &str = "restree_settings";
 const MAX_DETAIL_CHILDREN: usize = 200;
+/// How many rows the top-process list shows.
+const MAX_TOP_ROWS: usize = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ViewMode {
@@ -61,6 +63,13 @@ struct Persisted {
     dark: bool,
     interval_ms: u64,
     root_paths: [Vec<String>; 2],
+    /// Settings saved before the top-process list existed omit this field.
+    #[serde(default = "default_true")]
+    show_top: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, PartialEq)]
@@ -118,6 +127,7 @@ pub struct ResTreeApp {
     interval_ms: u64,
     paused: bool,
     show_info: bool,
+    show_top: bool,
     cache: Option<Cache>,
     sized_to_monitor: bool,
     last_monitor_size: Option<egui::Vec2>,
@@ -154,6 +164,7 @@ impl ResTreeApp {
             .as_ref()
             .map(|p| p.root_paths.clone())
             .unwrap_or_else(|| [vec!["root".to_string()], vec!["root".to_string()]]);
+        let show_top = persisted.as_ref().map(|p| p.show_top).unwrap_or(true);
 
         let app = Self {
             collector,
@@ -168,6 +179,7 @@ impl ResTreeApp {
             interval_ms,
             paused: false,
             show_info: false,
+            show_top,
             cache: None,
             sized_to_monitor: false,
             last_monitor_size: None,
@@ -235,6 +247,14 @@ impl ResTreeApp {
                     {
                         self.view = view;
                     }
+                }
+
+                ui.separator();
+                if ui
+                    .selectable_label(self.show_top, "Top processes")
+                    .clicked()
+                {
+                    self.show_top = !self.show_top;
                 }
 
                 ui.separator();
@@ -431,6 +451,120 @@ impl ResTreeApp {
                 Some("memory is being compressed or paged out; expect stalls")
             }
             MemoryPressure::Critical => Some("the system is thrashing; expect long stalls"),
+        }
+    }
+
+    /// A ranked table of the processes using the most of the selected metric.
+    ///
+    /// The treemap cannot show small rectangles, and an inference workload is
+    /// usually one large process plus a long tail. This list answers "who are
+    /// the top offenders" directly and gives small rectangles a selection
+    /// target. It ranks every process in the snapshot, not only the subtree the
+    /// treemap is drilled into, so the answer does not depend on navigation.
+    fn top_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.show_top {
+            return;
+        }
+        let snapshot = self.snapshot.clone();
+        let metric = self.metric;
+        let selected = self.selection.clone();
+        let mut clicked: Option<String> = None;
+        let mut hide = false;
+
+        egui::Panel::bottom("top_processes_list")
+            .default_size(260.0)
+            .min_size(160.0)
+            .resizable(true)
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.heading("Top processes");
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "All processes, ranked by {}",
+                            metric.display_name()
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Hide").clicked() {
+                            hide = true;
+                        }
+                    });
+                });
+                ui.separator();
+
+                // The scroll area is shown even before the first sample: a panel
+                // whose content does not claim the available space collapses to
+                // the content height on the first frame and keeps that size.
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let Some(snapshot) = &snapshot else {
+                            ui.label("Waiting for process data...");
+                            return;
+                        };
+                        let rows = top_processes(snapshot, metric, MAX_TOP_ROWS);
+                        if rows.is_empty() {
+                            ui.label("No process reports a value for this metric yet.");
+                            return;
+                        }
+
+                        egui::Grid::new("top_processes_grid")
+                            .num_columns(if cfg!(windows) { 8 } else { 7 })
+                            .striped(true)
+                            .spacing([10.0, 3.0])
+                            .show(ui, |ui| {
+                                ui.strong("Process");
+                                ui.strong("PID");
+                                ui.strong(metric.short_name());
+                                ui.strong("CPU");
+                                ui.strong("Resident");
+                                ui.strong("Disk I/O");
+                                ui.strong("GPU");
+                                if cfg!(windows) {
+                                    ui.strong("Commit");
+                                }
+                                ui.end_row();
+
+                                for row in &rows {
+                                    let is_selected = selected.as_deref() == Some(row.key.as_str());
+                                    if ui
+                                        .selectable_label(is_selected, shorten(&row.label, 28))
+                                        .on_hover_text(row.label.as_str())
+                                        .clicked()
+                                    {
+                                        clicked = Some(row.key.clone());
+                                    }
+                                    ui.label(row.pid.to_string());
+                                    ui.label(metric.format_value(row.value));
+                                    ui.label(format_percent(row.cpu_per_core as f64));
+                                    ui.label(format_bytes(row.memory_resident));
+                                    ui.label(
+                                        row.disk_bytes_per_sec
+                                            .map(format_bytes_per_sec)
+                                            .unwrap_or_else(|| "n/a".to_string()),
+                                    );
+                                    ui.label(
+                                        row.memory_gpu
+                                            .map(format_bytes)
+                                            .unwrap_or_else(|| "n/a".to_string()),
+                                    );
+                                    if cfg!(windows) {
+                                        ui.label(format_bytes(row.memory_virtual));
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
+
+        if let Some(key) = clicked {
+            self.selection = Some(key);
+        }
+        if hide {
+            self.show_top = false;
         }
     }
 
@@ -1112,6 +1246,15 @@ impl ResTreeApp {
                      subtrees. The (self) rectangle is the parent's own share.",
                 );
                 ui.separator();
+                ui.label(egui::RichText::new("Top processes").strong());
+                ui.label(
+                    "The Top processes panel ranks every process by the selected metric, largest \
+                     first, and lists the figures the treemap cannot show at a glance. Click a \
+                     row to select that process in the details panel. Processes with no value \
+                     for the metric (no GPU figure, or no disk sample yet) are left out, and the \
+                     list is machine-wide even when the treemap is drilled into a subtree.",
+                );
+                ui.separator();
                 ui.label(egui::RichText::new("Memory pressure and swap").strong());
                 ui.label(
                     "Memory pressure is the machine-wide signal that the system is short of \
@@ -1339,6 +1482,7 @@ impl eframe::App for ResTreeApp {
         self.toolbar(ui);
         self.status_bar(ui);
         self.details_panel(ui);
+        self.top_panel(ui);
         self.central_panel(ui);
         self.info_window(ui.ctx());
         self.kill_dialogs(ui.ctx());
@@ -1351,6 +1495,7 @@ impl eframe::App for ResTreeApp {
             dark: self.dark,
             interval_ms: self.interval_ms,
             root_paths: self.root_paths.clone(),
+            show_top: self.show_top,
         };
         eframe::set_value(storage, SETTINGS_KEY, &persisted);
     }
@@ -1414,6 +1559,22 @@ fn detail_row(ui: &mut egui::Ui, key: &str, value: String) {
 /// next line.
 fn status_label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
     ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend))
+}
+
+/// Truncate a name for a fixed-width table column.
+///
+/// Process names can be long enough to push every other column out of the
+/// panel; the full name is still available in the row's tooltip and the details
+/// panel.
+fn shorten(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_none() {
+        return head;
+    }
+    let mut shortened: String = head.chars().take(max_chars.saturating_sub(1)).collect();
+    shortened.push('…');
+    shortened
 }
 
 /// Status-bar text for device-level GPU memory.
@@ -1793,6 +1954,15 @@ fn fnv1a(text: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_names_are_shortened_for_the_table() {
+        assert_eq!(shorten("chrome", 10), "chrome");
+        assert_eq!(shorten("abcdef", 6), "abcdef");
+        assert_eq!(shorten("abcdef", 4), "abc…");
+        // The result never exceeds the column budget, even at one character.
+        assert_eq!(shorten("abcdef", 1), "…");
+    }
 
     #[test]
     fn hsv_colors_are_opaque_and_distinct() {

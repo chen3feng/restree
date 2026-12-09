@@ -8,7 +8,9 @@ pub mod node;
 pub mod tree;
 pub mod treemap;
 
-pub use aggregate::{app_identity, build_application_model, AppIdentity};
+pub use aggregate::{
+    app_identity, build_application_model, top_processes, AppIdentity, TopProcess,
+};
 pub use metric::ResourceMetric;
 pub use model::{
     io_rate, memory_virtual_label, page_in_rate, GpuMemoryInfo, MemoryPressure, ProcessId,
