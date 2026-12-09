@@ -61,6 +61,12 @@ pub struct ProcessSample {
     /// GPU memory figure; it is never silently reported as zero. Only Windows
     /// provides it today (PDH `GPU Process Memory`, dedicated + shared).
     pub memory_gpu: Option<u64>,
+    /// Bytes read and written per second, measured between the previous sample
+    /// and this one.
+    ///
+    /// `None` when there is no previous sample to compare against: the first
+    /// snapshot, or a process seen for the first time. A real zero is `Some(0.0)`.
+    pub disk_bytes_per_sec: Option<f64>,
     pub thread_count: Option<u32>,
     /// Whether the platform exposed the basic identifying fields.
     pub accessible: bool,
@@ -221,6 +227,17 @@ pub fn page_in_rate(previous: Option<u64>, current: Option<u64>, elapsed: Durati
     Some(delta as f64 / seconds)
 }
 
+/// Byte-rate from a byte delta over the real elapsed interval.
+///
+/// `None` when the interval is not positive; a zero delta is a real zero rate.
+pub fn io_rate(delta_bytes: u64, elapsed: Duration) -> Option<f64> {
+    let seconds = elapsed.as_secs_f64();
+    if seconds <= 0.0 || !seconds.is_finite() {
+        return None;
+    }
+    Some(delta_bytes as f64 / seconds)
+}
+
 /// Test helper: build a sample with a deterministic start time.
 #[cfg(test)]
 pub fn sample(
@@ -242,6 +259,7 @@ pub fn sample(
         memory_resident,
         memory_virtual: memory_resident * 2,
         memory_gpu: Some(memory_resident / 10),
+        disk_bytes_per_sec: Some(4096.0),
         thread_count: None,
         accessible: true,
     }
@@ -351,6 +369,22 @@ mod tests {
             None,
             "a counter reset is not a negative rate"
         );
+    }
+
+    #[test]
+    fn io_rate_divides_by_real_elapsed_time() {
+        assert_eq!(io_rate(1_000, Duration::from_secs(2)), Some(500.0));
+        assert_eq!(
+            io_rate(250, Duration::from_millis(500)),
+            Some(500.0),
+            "sub-second intervals must not be rounded to one second"
+        );
+        assert_eq!(io_rate(0, Duration::from_secs(1)), Some(0.0));
+    }
+
+    #[test]
+    fn io_rate_refuses_a_zero_interval() {
+        assert_eq!(io_rate(1_000, Duration::ZERO), None);
     }
 
     #[test]

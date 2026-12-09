@@ -4,7 +4,7 @@
 //! immutable snapshots through an `Arc<Mutex<...>>`. It has no GUI dependency;
 //! the UI passes a wake callback (usually `egui::Context::request_repaint`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 #[cfg(test)]
 use restree_core::MemoryPressure;
 use restree_core::{
-    GpuMemoryInfo, ProcessId, ProcessSample, ProcessSnapshot, ProcessStatus, SwapInfo,
+    io_rate, GpuMemoryInfo, ProcessId, ProcessSample, ProcessSnapshot, ProcessStatus, SwapInfo,
 };
 use sysinfo::{Pid, ProcessStatus as SysProcessStatus, System, Users};
 
@@ -111,6 +111,7 @@ fn run(
     let mut users = Users::new_with_refreshed_list().ok();
     let mut last_users_refresh = Instant::now();
     let mut memory_sampler = MemorySampler::new();
+    let mut previous: Option<Arc<ProcessSnapshot>> = None;
 
     // sysinfo needs two refreshes before process CPU percentages are meaningful.
     thread::sleep(Duration::from_millis(250));
@@ -144,7 +145,9 @@ fn run(
             gpu::process_memory(),
             gpu::device_memory(),
             memory,
+            previous.as_deref(),
         ));
+        previous = Some(Arc::clone(&snapshot));
 
         if let Ok(mut state) = shared.lock() {
             state.snapshot = Some(snapshot);
@@ -164,7 +167,19 @@ fn build_snapshot(
     gpu_per_process: HashMap<u32, u64>,
     gpu_device: Option<GpuMemoryInfo>,
     memory: MemoryReading,
+    previous: Option<&ProcessSnapshot>,
 ) -> ProcessSnapshot {
+    let taken_at = SystemTime::now();
+    let elapsed = previous.and_then(|previous| taken_at.duration_since(previous.taken_at).ok());
+    let previous_ids: HashSet<ProcessId> = previous
+        .map(|previous| {
+            previous
+                .processes
+                .iter()
+                .map(|process| process.id)
+                .collect()
+        })
+        .unwrap_or_default();
     let logical_cpus = system.cpus().len().max(1);
     let total_memory = system.total_memory();
     let has_gpu_per_process = !gpu_per_process.is_empty();
@@ -173,7 +188,8 @@ fn build_snapshot(
         .processes()
         .values()
         .map(|process| {
-            let pid = process.pid().as_u32();
+            let id = ProcessId::new(process.pid().as_u32(), process.start_time());
+            let pid = id.pid;
             let exe_path = process.exe().map(|path| path.to_path_buf());
             let cmdline = {
                 let parts: Vec<String> = process
@@ -198,9 +214,24 @@ fn build_snapshot(
             // platform reports nothing, the field stays unknown instead.
             let memory_gpu =
                 has_gpu_per_process.then(|| gpu_per_process.get(&pid).copied().unwrap_or(0));
+            // sysinfo reports disk bytes since the last refresh. Dividing by the
+            // real interval turns the delta into a rate; a process absent from
+            // the previous snapshot has no comparable delta (its first report is
+            // its lifetime total), so its rate stays unknown for one sample.
+            let disk_bytes_per_sec = if previous_ids.contains(&id) {
+                elapsed.and_then(|elapsed| {
+                    let usage = process.disk_usage();
+                    io_rate(
+                        usage.read_bytes.saturating_add(usage.written_bytes),
+                        elapsed,
+                    )
+                })
+            } else {
+                None
+            };
 
             ProcessSample {
-                id: ProcessId::new(pid, process.start_time()),
+                id,
                 parent_pid: process.parent().map(|parent| parent.as_u32()),
                 name: process.name().to_string_lossy().into_owned(),
                 exe_path,
@@ -211,6 +242,7 @@ fn build_snapshot(
                 memory_resident: process.memory(),
                 memory_virtual: process.virtual_memory(),
                 memory_gpu,
+                disk_bytes_per_sec,
                 // sysinfo does not expose a portable thread count; deferred.
                 thread_count: None,
                 accessible,
@@ -219,7 +251,7 @@ fn build_snapshot(
         .collect();
 
     ProcessSnapshot {
-        taken_at: SystemTime::now(),
+        taken_at,
         logical_cpus,
         total_memory,
         gpu_memory: gpu_device,
@@ -468,11 +500,63 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         system.refresh_all();
 
-        let snapshot = build_snapshot(&system, None, HashMap::new(), None, no_memory());
+        let snapshot = build_snapshot(&system, None, HashMap::new(), None, no_memory(), None);
         assert!(!snapshot.processes.is_empty());
         assert!(snapshot.logical_cpus >= 1);
         assert!(snapshot.total_memory > 0);
         assert!(snapshot.total_memory_resident() > 0);
+    }
+
+    #[test]
+    fn the_first_snapshot_reports_no_disk_rate() {
+        let mut system = System::new_all().expect("sysinfo should initialize");
+        thread::sleep(Duration::from_millis(200));
+        system.refresh_all();
+
+        let snapshot = build_snapshot(&system, None, HashMap::new(), None, no_memory(), None);
+
+        assert!(snapshot
+            .processes
+            .iter()
+            .all(|process| process.disk_bytes_per_sec.is_none()));
+    }
+
+    #[test]
+    fn a_second_snapshot_measures_disk_rate_for_seen_processes() {
+        let mut system = System::new_all().expect("sysinfo should initialize");
+        thread::sleep(Duration::from_millis(200));
+        system.refresh_all();
+        let first = build_snapshot(&system, None, HashMap::new(), None, no_memory(), None);
+
+        thread::sleep(Duration::from_millis(100));
+        system.refresh_all();
+        let second = build_snapshot(
+            &system,
+            None,
+            HashMap::new(),
+            None,
+            no_memory(),
+            Some(&first),
+        );
+
+        let seen: HashSet<ProcessId> = first.processes.iter().map(|process| process.id).collect();
+        for process in &second.processes {
+            if seen.contains(&process.id) {
+                let rate = process.disk_bytes_per_sec.unwrap_or_else(|| {
+                    panic!("pid {} was seen before but has no rate", process.id.pid)
+                });
+                assert!(
+                    rate.is_finite() && rate >= 0.0,
+                    "pid {} reported an invalid rate {rate}",
+                    process.id.pid
+                );
+            } else {
+                assert!(
+                    process.disk_bytes_per_sec.is_none(),
+                    "a newly seen process must not report its lifetime total as a rate"
+                );
+            }
+        }
     }
 
     #[test]
@@ -481,7 +565,7 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         system.refresh_all();
 
-        let snapshot = build_snapshot(&system, None, HashMap::new(), None, no_memory());
+        let snapshot = build_snapshot(&system, None, HashMap::new(), None, no_memory(), None);
 
         // No per-process map means "unknown", never a fabricated zero.
         assert!(snapshot.processes.iter().all(|p| p.memory_gpu.is_none()));
@@ -506,7 +590,7 @@ mod tests {
             used: 100,
             total: None,
         };
-        let snapshot = build_snapshot(&system, None, map, Some(device), no_memory());
+        let snapshot = build_snapshot(&system, None, map, Some(device), no_memory(), None);
 
         let sampled = snapshot.by_pid(pid).expect("sampled pid should be present");
         assert_eq!(sampled.memory_gpu, Some(7 * 1024 * 1024));
@@ -535,7 +619,7 @@ mod tests {
             page_ins_per_sec: Some(1234.5),
         };
 
-        let snapshot = build_snapshot(&system, None, HashMap::new(), None, reading);
+        let snapshot = build_snapshot(&system, None, HashMap::new(), None, reading, None);
 
         assert_eq!(snapshot.memory_pressure, Some(MemoryPressure::Critical));
         assert_eq!(

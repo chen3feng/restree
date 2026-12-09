@@ -1,4 +1,4 @@
-use crate::format::{format_bytes, format_percent};
+use crate::format::{format_bytes, format_bytes_per_sec, format_percent};
 use crate::model::{ProcessSample, ProcessSnapshot};
 
 /// A resource that can be shown as treemap area.
@@ -10,15 +10,18 @@ pub enum ResourceMetric {
     CpuPerCore,
     /// Percent of all logical CPUs combined.
     CpuNormalized,
+    /// Bytes read and written per second, measured between samples.
+    DiskIo,
     /// GPU memory allocated by the process. Windows only.
     MemoryGpu,
 }
 
 impl ResourceMetric {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::MemoryResident,
         Self::CpuPerCore,
         Self::CpuNormalized,
+        Self::DiskIo,
         Self::MemoryGpu,
     ];
 
@@ -31,7 +34,7 @@ impl ResourceMetric {
     pub fn is_available(self) -> bool {
         match self {
             Self::MemoryGpu => cfg!(target_os = "windows"),
-            Self::MemoryResident | Self::CpuPerCore | Self::CpuNormalized => true,
+            Self::MemoryResident | Self::CpuPerCore | Self::CpuNormalized | Self::DiskIo => true,
         }
     }
 
@@ -51,6 +54,7 @@ impl ResourceMetric {
             Self::MemoryResident => "Memory",
             Self::CpuPerCore => "CPU (core)",
             Self::CpuNormalized => "CPU (norm)",
+            Self::DiskIo => "Disk I/O",
             Self::MemoryGpu => "GPU memory",
         }
     }
@@ -66,6 +70,7 @@ impl ResourceMetric {
             }
             Self::CpuPerCore => "CPU (per-core equivalent)",
             Self::CpuNormalized => "CPU (normalized)",
+            Self::DiskIo => "Disk I/O (read + write)",
             Self::MemoryGpu => "GPU Memory (per-process)",
         }
     }
@@ -85,6 +90,12 @@ impl ResourceMetric {
                 "Percent of all logical CPUs combined. 100% means the process is using the \
                  entire machine."
             }
+            Self::DiskIo => {
+                "Bytes read and written per second by the process, measured between samples. \
+                 On Windows the OS process I/O counters also include network and device I/O, \
+                 not only disk. macOS reports disk I/O from proc_pid_rusage. The first sample \
+                 and newly seen processes report no rate yet."
+            }
             Self::MemoryGpu => {
                 "GPU memory allocated by the process: dedicated video memory plus shared \
                  system memory, as reported by the Windows GPU performance counters. \
@@ -99,7 +110,10 @@ impl ResourceMetric {
             Self::MemoryResident => 0,
             Self::CpuPerCore => 1,
             Self::CpuNormalized => 2,
+            // Kept at 3 so settings persisted before Disk I/O existed keep
+            // selecting the GPU metric.
             Self::MemoryGpu => 3,
+            Self::DiskIo => 4,
         }
     }
 
@@ -109,6 +123,7 @@ impl ResourceMetric {
             1 => Some(Self::CpuPerCore),
             2 => Some(Self::CpuNormalized),
             3 => Some(Self::MemoryGpu),
+            4 => Some(Self::DiskIo),
             _ => None,
         }
     }
@@ -120,6 +135,7 @@ impl ResourceMetric {
             Self::MemoryResident => process.memory_resident as f64,
             Self::CpuPerCore => process.cpu_per_core as f64,
             Self::CpuNormalized => process.cpu_normalized(snapshot.logical_cpus) as f64,
+            Self::DiskIo => process.disk_bytes_per_sec.unwrap_or(0.0),
             Self::MemoryGpu => process.memory_gpu.unwrap_or(0) as f64,
         }
     }
@@ -127,6 +143,7 @@ impl ResourceMetric {
     pub fn format_value(self, value: f64) -> String {
         match self {
             Self::MemoryResident | Self::MemoryGpu => format_bytes(value.max(0.0) as u64),
+            Self::DiskIo => format_bytes_per_sec(value),
             Self::CpuPerCore | Self::CpuNormalized => format_percent(value),
         }
     }
@@ -144,7 +161,16 @@ mod tests {
         assert_eq!(ResourceMetric::MemoryResident.value(p, &snap), 2048.0);
         assert_eq!(ResourceMetric::CpuPerCore.value(p, &snap), 50.0);
         assert_eq!(ResourceMetric::CpuNormalized.value(p, &snap), 6.25);
+        assert_eq!(ResourceMetric::DiskIo.value(p, &snap), 4096.0);
         assert_eq!(ResourceMetric::MemoryGpu.value(p, &snap), 204.0);
+    }
+
+    #[test]
+    fn unknown_disk_io_reads_as_zero() {
+        let mut p = sample(1, None, "a", 2048, 0.0);
+        p.disk_bytes_per_sec = None;
+        let snap = snapshot(vec![p]);
+        assert_eq!(ResourceMetric::DiskIo.value(&snap.processes[0], &snap), 0.0);
     }
 
     #[test]
@@ -168,6 +194,8 @@ mod tests {
         );
         assert!(ResourceMetric::MemoryResident.is_available());
         assert!(ResourceMetric::CpuPerCore.unavailability_hint().is_none());
+        assert!(ResourceMetric::DiskIo.is_available());
+        assert!(ResourceMetric::DiskIo.unavailability_hint().is_none());
     }
 
     #[test]
@@ -184,5 +212,11 @@ mod tests {
             ResourceMetric::MemoryGpu.format_value(1024.0 * 1024.0 * 512.0),
             "512.0 MB"
         );
+    }
+
+    #[test]
+    fn disk_values_are_byte_rates() {
+        assert_eq!(ResourceMetric::DiskIo.format_value(1536.0), "1.5 KB/s");
+        assert_eq!(ResourceMetric::DiskIo.format_value(0.0), "0 B/s");
     }
 }

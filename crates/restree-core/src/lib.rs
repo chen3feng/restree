@@ -11,8 +11,8 @@ pub mod treemap;
 pub use aggregate::{app_identity, build_application_model, AppIdentity};
 pub use metric::ResourceMetric;
 pub use model::{
-    memory_virtual_label, page_in_rate, GpuMemoryInfo, MemoryPressure, ProcessId, ProcessSample,
-    ProcessSnapshot, ProcessStatus, SwapInfo,
+    io_rate, memory_virtual_label, page_in_rate, GpuMemoryInfo, MemoryPressure, ProcessId,
+    ProcessSample, ProcessSnapshot, ProcessStatus, SwapInfo,
 };
 pub use node::{NodeKind, ProcessInfo, ResourceNode};
 pub use tree::build_process_tree;

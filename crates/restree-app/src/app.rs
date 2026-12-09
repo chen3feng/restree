@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use restree_collector::{format_page_in_rate, Collector, KillMode, KillReport};
-use restree_core::format::{format_bytes, format_percent};
+use restree_core::format::{format_bytes, format_bytes_per_sec, format_percent};
 use restree_core::node::{base_key, NodeKind, ProcessInfo, ResourceNode};
 use restree_core::treemap::{self, LayoutMode, Rect, TreemapLayout};
 use restree_core::{
@@ -531,6 +531,14 @@ impl ResTreeApp {
                     );
                     detail_row(
                         ui,
+                        "Disk I/O",
+                        process
+                            .disk_bytes_per_sec
+                            .map(format_bytes_per_sec)
+                            .unwrap_or_else(|| "n/a".to_string()),
+                    );
+                    detail_row(
+                        ui,
                         "Threads",
                         process
                             .thread_count
@@ -781,6 +789,12 @@ impl ResTreeApp {
                                         ));
                                         if let Some(gpu) = process.memory_gpu {
                                             ui.label(format!("GPU {}", format_bytes(gpu)));
+                                        }
+                                        if let Some(rate) = process.disk_bytes_per_sec {
+                                            ui.label(format!(
+                                                "Disk I/O {}",
+                                                format_bytes_per_sec(rate)
+                                            ));
                                         }
                                         if let Some(path) = &process.exe_path {
                                             ui.label(
@@ -1085,6 +1099,7 @@ impl ResTreeApp {
                 ui.label(ResourceMetric::MemoryResident.description());
                 ui.label(ResourceMetric::CpuPerCore.description());
                 ui.label(ResourceMetric::CpuNormalized.description());
+                ui.label(ResourceMetric::DiskIo.description());
                 ui.label(ResourceMetric::MemoryGpu.description());
                 ui.separator();
                 ui.label(egui::RichText::new("Accounting").strong());
@@ -1849,6 +1864,7 @@ mod tests {
                 memory_resident: 1,
                 memory_virtual: 1,
                 memory_gpu: Some(0),
+                disk_bytes_per_sec: Some(0.0),
                 thread_count: None,
                 accessible: true,
             }),

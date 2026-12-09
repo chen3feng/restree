@@ -14,6 +14,16 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Human-readable byte rate, for example `1.5 MB/s`.
+pub fn format_bytes_per_sec(bytes_per_sec: f64) -> String {
+    let bytes = if bytes_per_sec.is_finite() {
+        bytes_per_sec.max(0.0) as u64
+    } else {
+        0
+    };
+    format!("{}/s", format_bytes(bytes))
+}
+
 pub fn format_percent(value: f64) -> String {
     if value.is_finite() {
         format!("{:.1}%", value)
@@ -41,6 +51,14 @@ mod tests {
         assert_eq!(format_bytes(1024), "1.0 KB");
         assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(1024 * 1024 * 1024), "1.0 GB");
+    }
+
+    #[test]
+    fn byte_rates_carry_a_per_second_suffix() {
+        assert_eq!(format_bytes_per_sec(0.0), "0 B/s");
+        assert_eq!(format_bytes_per_sec(1536.0), "1.5 KB/s");
+        assert_eq!(format_bytes_per_sec(-1.0), "0 B/s");
+        assert_eq!(format_bytes_per_sec(f64::NAN), "0 B/s");
     }
 
     #[test]

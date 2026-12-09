@@ -45,6 +45,8 @@ pub struct ProcessInfo {
     pub memory_virtual: u64,
     /// Per-process GPU memory, `None` when the platform does not expose it.
     pub memory_gpu: Option<u64>,
+    /// Bytes read and written per second, `None` until a previous sample exists.
+    pub disk_bytes_per_sec: Option<f64>,
     pub thread_count: Option<u32>,
     pub accessible: bool,
 }
