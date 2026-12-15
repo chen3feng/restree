@@ -48,3 +48,73 @@ mod tests {
         assert_eq!(icon.rgba.len(), expected as usize * expected as usize * 4);
     }
 }
+
+#[cfg(test)]
+mod icon_assets {
+    use super::WINDOW_ICON;
+    use std::collections::BTreeMap;
+
+    fn png_color_type(bytes: &[u8]) -> u8 {
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "not a PNG");
+        bytes[25]
+    }
+
+    fn ico_pngs(bytes: &[u8]) -> BTreeMap<u32, &[u8]> {
+        assert_eq!(&bytes[0..4], b"\x00\x00\x01\x00");
+        let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        let mut entries = BTreeMap::new();
+        for i in 0..count {
+            let at = 6 + i * 16;
+            let size = if bytes[at] == 0 {
+                256
+            } else {
+                u32::from(bytes[at])
+            };
+            let len = u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize;
+            let off = u32::from_le_bytes(bytes[at + 12..at + 16].try_into().unwrap()) as usize;
+            entries.insert(size, &bytes[off..off + len]);
+        }
+        entries
+    }
+
+    #[test]
+    fn every_ico_entry_is_rgba_png() {
+        let ico = include_bytes!("../../../docs/logo/restree.ico");
+        let entries = ico_pngs(ico);
+        assert_eq!(
+            entries.keys().copied().collect::<Vec<_>>(),
+            vec![16, 24, 32, 48, 64, 128, 256]
+        );
+        for (size, png) in entries {
+            assert_eq!(png_color_type(png), 6, "icon {size} is not RGBA");
+        }
+    }
+
+    #[test]
+    fn ico_entries_match_the_png_exports() {
+        let ico = include_bytes!("../../../docs/logo/restree.ico");
+        let entries = ico_pngs(ico);
+        assert_eq!(
+            entries[&16],
+            include_bytes!("../../../docs/logo/png/icon-16.png")
+        );
+        assert_eq!(
+            entries[&256],
+            include_bytes!("../../../docs/logo/png/icon-256.png")
+        );
+    }
+
+    #[test]
+    fn small_icons_keep_full_bleed_rgba() {
+        assert_eq!(
+            png_color_type(include_bytes!("../../../docs/logo/png/icon-16.png")),
+            6
+        );
+        if !cfg!(target_os = "macos") {
+            assert_eq!(png_color_type(WINDOW_ICON), 6);
+        }
+        let size = if cfg!(target_os = "macos") { 256 } else { 64 };
+        assert_eq!(WINDOW_ICON[16..20], (size as u32).to_be_bytes());
+        assert_eq!(WINDOW_ICON[20..24], (size as u32).to_be_bytes());
+    }
+}
