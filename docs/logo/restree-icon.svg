@@ -10,6 +10,9 @@
       <stop offset="1" stop-color="#2D7FF9" stop-opacity="0"/>
     </radialGradient>
   </defs>
+  <!-- Artwork is 896 units wide; scale it to 824 and centre it so the icon
+       matches Apple's macOS grid (824 content in a 1024 canvas). -->
+  <g transform="translate(512 512) scale(0.9196428571428571) translate(-512 -512)">
   <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#rs-bg)"/>
   <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#rs-glow)"/>
   <rect x="65" y="65" width="894" height="894" rx="199" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="2"/>
@@ -19,4 +22,5 @@
   <rect x="160" y="596.48" width="211.2" height="267.52" rx="63.36" fill="#1B4FD1"/>
   <rect x="413.44" y="596.48" width="140.8" height="267.52" rx="49.28" fill="#7CB3FF"/>
   <rect x="596.48" y="596.48" width="267.52" height="267.52" rx="70.4" fill="#2D7FF9"/>
+  </g>
 </svg>
